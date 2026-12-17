@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"m365-copilot2api/internal/database"
 	"m365-copilot2api/internal/outbound"
 	"m365-copilot2api/internal/web"
 	"net/http"
@@ -20,6 +21,10 @@ func main() {
 			os.Chdir(dir)
 		}
 	}
+	if err := web.OpenStorage(); err != nil {
+		log.Fatalf("数据库初始化失败: %v", err)
+	}
+	defer database.Close()
 	web.ApplyStartupSettingsEnv()
 	if err := outbound.ConfigureFromEnv(); err != nil {
 		log.Fatalf("configure outbound proxy: %v", err)

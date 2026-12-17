@@ -71,3 +71,8 @@ tmp_lab/
 /tests/agents/harness/repos/
 /tests/agents/harness/godview.exe
 /tests/agents/harness/api-key.txt
+
+/config.yaml
+*.db
+*.db-wal
+*.db-shm

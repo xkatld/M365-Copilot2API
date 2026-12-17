@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"m365-copilot2api/internal/database"
 )
 
 type deployment struct {
@@ -32,17 +34,26 @@ type deployment struct {
 }
 type deploymentStore struct {
 	mu    sync.Mutex
+	load_err error
 	path  string
 	Items []deployment `json:"items"`
 }
 
-var openDeployments = sync.OnceValue(func() *deploymentStore {
+func deployments_path() string {
 	dir := os.Getenv("M365_DATA_DIR")
 	if dir == "" {
 		h, _ := os.UserHomeDir()
 		dir = filepath.Join(h, ".config", "m365-copilot2api")
 	}
-	s := &deploymentStore{path: filepath.Join(dir, "deployments.json")}
+	return filepath.Join(dir, "deployments.json")
+}
+
+var openDeployments = sync.OnceValue(func() *deploymentStore {
+	s := &deploymentStore{path: deployments_path()}
+	if database.Active() {
+		s.Items, s.load_err = load_admin_list("deployments", deployment_record_id)
+		return s
+	}
 	b, e := os.ReadFile(s.path)
 	if e == nil {
 		_ = json.Unmarshal(b, s)
@@ -56,6 +67,16 @@ var deploymentHTTPClient = &http.Client{Timeout: 30 * time.Second}
 func (s *deploymentStore) save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save_locked()
+}
+
+func (s *deploymentStore) save_locked() error {
+	if s.load_err != nil {
+		return s.load_err
+	}
+	if database.Active() {
+		return save_admin_list("deployments", s.Items, deployment_record_id)
+	}
 	if e := os.MkdirAll(filepath.Dir(s.path), 0700); e != nil {
 		return e
 	}
@@ -72,6 +93,10 @@ func randomState() string {
 }
 func (s *Server) deployments(w http.ResponseWriter, r *http.Request) {
 	st := openDeployments()
+	if st.load_err != nil {
+		writeOpenAIError(w, 500, "storage_error", "部署记录读取失败")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		st.mu.Lock()
@@ -100,11 +125,13 @@ func (s *Server) deployments(w http.ResponseWriter, r *http.Request) {
 		}
 		st.mu.Lock()
 		st.Items = append(st.Items, d)
-		st.mu.Unlock()
-		if e = st.save(); e != nil {
+		if e = st.save_locked(); e != nil {
+			st.Items = st.Items[:len(st.Items)-1]
+			st.mu.Unlock()
 			writeOpenAIError(w, 500, "storage_error", e.Error())
 			return
 		}
+		st.mu.Unlock()
 		jsonOut(w, map[string]any{"ok": true, "deployment": d})
 	default:
 		writeOpenAIError(w, 405, "invalid_request_error", "method not allowed")
@@ -113,6 +140,10 @@ func (s *Server) deployments(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deploymentAction(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	st := openDeployments()
+	if st.load_err != nil {
+		writeOpenAIError(w, 500, "storage_error", "部署记录读取失败")
+		return
+	}
 	st.mu.Lock()
 	var d *deployment
 	for i := range st.Items {
@@ -131,17 +162,21 @@ func (s *Server) deploymentAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPut {
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		previous := *d
 		d.CustomURL = strings.TrimRight(strings.TrimSpace(in.CustomURL), "/")
 		d.ActiveURL = d.CustomURL
 		if d.ActiveURL == "" {
 			d.ActiveURL = d.DefaultURL
 		}
-		st.mu.Unlock()
-		if e := st.save(); e != nil {
+		if e := st.save_locked(); e != nil {
+			*d = previous
+			st.mu.Unlock()
 			writeOpenAIError(w, 500, "storage_error", e.Error())
 			return
 		}
-		jsonOut(w, map[string]any{"ok": true, "deployment": d})
+		out := *d
+		st.mu.Unlock()
+		jsonOut(w, map[string]any{"ok": true, "deployment": out})
 		return
 	}
 	st.mu.Unlock()
@@ -202,6 +237,10 @@ func deployCloudflare(ctx context.Context, account, name, token string) (deploym
 func (s *Server) deploymentCheck(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	st := openDeployments()
+	if st.load_err != nil {
+		writeOpenAIError(w, 500, "storage_error", "部署记录读取失败")
+		return
+	}
 	st.mu.Lock()
 	var d deployment
 	found := false
@@ -223,13 +262,18 @@ func (s *Server) deploymentCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	st.mu.Unlock()
 	start := time.Now()
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, strings.TrimRight(target, "/")+"/health", nil)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, strings.TrimRight(target, "/")+"/health", nil)
+	if err != nil {
+		writeOpenAIError(w, 400, "invalid_request_error", "部署地址无效")
+		return
+	}
 	resp, e := deploymentHTTPClient.Do(req)
 	lat := time.Since(start).Milliseconds()
 	st.mu.Lock()
 	var out deployment
 	for i := range st.Items {
 		if st.Items[i].ID == id {
+			previous := st.Items[i]
 			if e != nil {
 				st.Items[i].Status = "unhealthy"
 				st.Items[i].LastError = e.Error()
@@ -244,11 +288,16 @@ func (s *Server) deploymentCheck(w http.ResponseWriter, r *http.Request) {
 				st.Items[i].LastCheckedAt = time.Now()
 				resp.Body.Close()
 			}
+			if err := st.save_locked(); err != nil {
+				st.Items[i] = previous
+				st.mu.Unlock()
+				writeOpenAIError(w, 500, "storage_error", "部署状态保存失败")
+				return
+			}
 			out = st.Items[i]
 			break
 		}
 	}
 	st.mu.Unlock()
-	_ = st.save()
 	jsonOut(w, map[string]any{"ok": e == nil, "deployment": out})
 }

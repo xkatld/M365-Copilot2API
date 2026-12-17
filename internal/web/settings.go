@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -8,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"m365-copilot2api/internal/database"
 	"m365-copilot2api/internal/outbound"
 )
 
@@ -78,6 +81,8 @@ type runtimeSettings struct {
 }
 
 type settingsStore struct {
+	writer sync.Mutex
+	load_error error
 	mu   sync.RWMutex
 	path string
 	v    runtimeSettings
@@ -129,6 +134,20 @@ func settingsPath() string {
 
 var openSettingsStore = sync.OnceValue(func() *settingsStore {
 	s := &settingsStore{path: settingsPath(), v: defaultRuntimeSettings()}
+	if database.Active() {
+		var loaded runtimeSettings
+		s.load_error = database.View(func(tx *sql.Tx) error {
+			var err error
+			loaded, err = load_settings(tx)
+			return err
+		})
+		if s.load_error != nil {
+			log.Printf("[settings] 数据库设置加载失败: %v", s.load_error)
+		} else {
+			s.v = loaded
+		}
+		return s
+	}
 	if b, e := os.ReadFile(s.path); e == nil {
 		_ = json.Unmarshal(b, &s.v)
 	}
@@ -229,23 +248,58 @@ func validateSettings(v runtimeSettings) error {
 	}
 	return nil
 }
-func (s *settingsStore) get() runtimeSettings { s.mu.RLock(); defer s.mu.RUnlock(); return s.v }
+func clone_settings(v runtimeSettings) runtimeSettings {
+	v.ProxyPool = slices.Clone(v.ProxyPool)
+	v.ModelMappings = slices.Clone(v.ModelMappings)
+	if v.ProxyPolicy != nil {
+		policy := *v.ProxyPolicy
+		v.ProxyPolicy = &policy
+	}
+	return v
+}
+
+func (s *settingsStore) get() runtimeSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return clone_settings(s.v)
+}
+
 func (s *settingsStore) save(v runtimeSettings) error {
-	if e := validateSettings(v); e != nil {
-		return e
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	if err := validateSettings(v); err != nil {
+		return err
 	}
-	b, _ := json.MarshalIndent(v, "", "  ")
-	if e := os.MkdirAll(filepath.Dir(s.path), 0700); e != nil {
-		return e
+	return s.save_locked(v)
+}
+
+func (s *settingsStore) save_locked(v runtimeSettings) error {
+	if s.load_error != nil {
+		return s.load_error
 	}
-	if e := writeFileAtomic(s.path, b, 0600); e != nil {
-		return e
+	v = clone_settings(v)
+	if database.Active() {
+		if err := persist_settings(s.get(), v); err != nil {
+			return err
+		}
+	} else {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(s.path, b, 0600); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	s.v = v
 	s.mu.Unlock()
 	return nil
 }
+
 func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -255,6 +309,8 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 		// 逐字段合并到当前设置再校验，避免"改一个字段弄丢其他配置"。
 		s.proxy_mu.Lock()
 		defer s.proxy_mu.Unlock()
+		s.settings.writer.Lock()
+		defer s.settings.writer.Unlock()
 		cur := s.settings.get()
 		base, _ := json.Marshal(cur)
 		var merged map[string]any
@@ -280,8 +336,16 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, 400, "invalid_request_error", "bad json")
 			return
 		}
-		if e := s.settings.save(v); e != nil {
+		if e := validateSettings(v); e != nil {
 			writeOpenAIError(w, 400, "invalid_request_error", e.Error())
+			return
+		}
+		if _, e := proxy_rows(v.ProxyPool); e != nil {
+			writeOpenAIError(w, 400, "invalid_request_error", e.Error())
+			return
+		}
+		if e := s.settings.save_locked(v); e != nil {
+			writeOpenAIError(w, 500, "storage_error", "设置保存失败")
 			return
 		}
 		if e := outbound.ConfigurePool(v.ProxyPool); e != nil {

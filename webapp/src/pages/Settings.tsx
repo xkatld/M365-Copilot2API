@@ -30,6 +30,7 @@ const NUM_FIELDS: { key: string; id: string; label: string }[] = [
 type Mapping = { publicModel: string; upstreamTone: string; displayName?: string; defaultReasoningLevel?: string };
 
 export function SettingsPage({ push }: { push: (m: string, k?: "success" | "error" | "info") => void }) {
+  const [saving, set_saving] = useState(false);
   const [v, setV] = useState<Record<string, any>>({});
   const [mappings, setMappings] = useState<Mapping[]>([]);
   const [tones, setTones] = useState<string[]>([]);
@@ -65,6 +66,8 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
   };
 
   const save = async () => {
+    if (saving || !Object.keys(v).length) return;
+    set_saving(true);
     try {
       const body: Record<string, unknown> = { modelMappings: mappings };
       for (const f of NUM_FIELDS) {
@@ -78,14 +81,22 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
       document.querySelectorAll<HTMLInputElement>("input[data-ff]").forEach((c) => {
         body[c.dataset.ff!] = c.checked;
       });
+      for (const key of Object.keys(body)) {
+        if (JSON.stringify(body[key]) === JSON.stringify(v[key])) delete body[key];
+      }
       if (autoStartSupported) body.autoStart = autoStart;
       const resp = await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) });
-      push(t("Settings saved"), "success");
+      if (!resp?.settings) throw new Error("未收到已保存的配置");
+      setV(resp.settings);
+      setMappings(resp.settings.modelMappings ?? []);
+      if (!resp.autoStartError) push(t("Settings saved"), "success");
       if (resp?.autoStartError) push(String(resp.autoStartError), "error");
       else if (resp?.autoStartApplied === true) push(t("Auto start enabled"), "success");
       else if (resp?.autoStartApplied === false && resp?.autoStart === false) push(t("Auto start disabled"), "info");
     } catch (e: any) {
       push(String(e?.message ?? e), "error");
+    } finally {
+      set_saving(false);
     }
   };
 
@@ -137,7 +148,7 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
           ))}
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="fScenario">{t("Scenario")}</label>
-            <select className="form-input" id="fScenario" defaultValue={gr("scenario") as string}>
+            <select className="form-input" id="fScenario" key={String(gr("scenario"))} defaultValue={gr("scenario") as string}>
               {["OfficeWebIncludedCopilot", "Bizchat", "CopilotConsumer", "Chathub"].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
@@ -145,7 +156,7 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
           </div>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="fLicense">{t("License")}</label>
-            <select className="form-input" id="fLicense" defaultValue={gr("licenseType") as string}>
+            <select className="form-input" id="fLicense" key={String(gr("licenseType"))} defaultValue={gr("licenseType") as string}>
               {["Starter", "Premium", "Free", "BCAIS", "BCSWW", "BCWAF", "BCWBF"].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
@@ -153,7 +164,7 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
           </div>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="fLogLevel">{t("Log level")}</label>
-            <select className="form-input" id="fLogLevel" defaultValue={gr("logLevel") as string}>
+            <select className="form-input" id="fLogLevel" key={String(gr("logLevel"))} defaultValue={gr("logLevel") as string}>
               {["silent", "error", "warn", "info", "debug"].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
@@ -268,7 +279,7 @@ export function SettingsPage({ push }: { push: (m: string, k?: "success" | "erro
           </div>
         </div>
         <div className="card-body" style={{ display: "flex", gap: 8, borderTop: "1px solid var(--line)" }}>
-          <button className="btn primary" onClick={save}>{t("Save settings")}</button>
+          <button className="btn primary" disabled={saving || !Object.keys(v).length} onClick={save}>{t("Save settings")}</button>
           <button className="btn" onClick={load}>{t("Reload")}</button>
         </div>
       </div>

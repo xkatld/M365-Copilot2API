@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"m365-copilot2api/internal/database"
 )
 
 const defaultAdminPassword = "admin123"
@@ -73,6 +74,13 @@ func checkPassword(hash, plain string) bool {
 }
 
 func readPersistedAdminData() (adminPasswordData, bool) {
+	if database.Active() {
+		data, err := read_admin_database()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("管理员密码历史读取失败: %v", err)
+		}
+		return data, err == nil
+	}
 	primary, legacy := adminPasswordPaths()
 	if b, err := os.ReadFile(primary); err == nil && strings.TrimSpace(string(b)) != "" {
 		trimmed := strings.TrimSpace(string(b))
@@ -112,6 +120,31 @@ func readPersistedAdminData() (adminPasswordData, bool) {
 }
 
 func loadAdminCredentials() (string, []string, bool, error) {
+	if database.Active() {
+		data, err := read_admin_database()
+		if errors.Is(err, os.ErrNotExist) {
+			return bootstrap_admin_credentials()
+		}
+		if err != nil {
+			return "", nil, false, err
+		}
+		if !checkPassword(data.Hash, defaultAdminPassword) {
+			return data.Hash, data.History, false, nil
+		}
+		password := strings.TrimSpace(os.Getenv("M365_ADMIN_PASSWORD"))
+		if password == "" || password == defaultAdminPassword {
+			return "", nil, false, errors.New("禁止使用默认管理员密码")
+		}
+		hash, err := hashPassword(password)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if err := saveAdminPasswordWithHistory(hash, data.History, data.Hash); err != nil {
+			return "", nil, false, err
+		}
+		auditLog(nil, "admin_password_override_default", "管理员默认密码已替换")
+		return hash, data.History, false, nil
+	}
 	primary, legacy := adminPasswordPaths()
 
 	if b, err := os.ReadFile(primary); err == nil && strings.TrimSpace(string(b)) != "" {
@@ -182,6 +215,10 @@ func loadAdminCredentials() (string, []string, bool, error) {
 			}
 		}
 	}
+	return bootstrap_admin_credentials()
+}
+
+func bootstrap_admin_credentials() (string, []string, bool, error) {
 	if bootstrap := strings.TrimSpace(os.Getenv("M365_ADMIN_PASSWORD_BOOTSTRAP_FILE")); bootstrap != "" {
 		if b, err := os.ReadFile(bootstrap); err == nil && strings.TrimSpace(string(b)) != "" {
 			plain := strings.TrimSpace(string(b))
@@ -189,8 +226,8 @@ func loadAdminCredentials() (string, []string, bool, error) {
 				return "", nil, false, errors.New("default administrator password is not allowed; set a strong password in bootstrap file")
 			}
 			if plain != "" {
-				h, _ := hashPassword(plain)
-				return h, nil, false, nil
+				h, err := hashPassword(plain)
+				return h, nil, false, err
 			}
 		}
 	}
@@ -227,10 +264,6 @@ func loadAdminPassword() (string, bool, error) {
 }
 
 func saveAdminPasswordWithHistory(newHash string, history []string, oldHash string) error {
-	primary, _ := adminPasswordPaths()
-	if err := os.MkdirAll(filepath.Dir(primary), 0700); err != nil {
-		return err
-	}
 	newHistory := []string{}
 	if oldHash != "" {
 		newHistory = append(newHistory, oldHash)
@@ -244,11 +277,39 @@ func saveAdminPasswordWithHistory(newHash string, history []string, oldHash stri
 	if err != nil {
 		return err
 	}
+	if database.Active() {
+		if err := validate_admin_data(data); err != nil {
+			return err
+		}
+		return database.Write("admin_settings", ADMIN_PASSWORD_KEY, b)
+	}
+	primary, _ := adminPasswordPaths()
+	if err := os.MkdirAll(filepath.Dir(primary), 0700); err != nil {
+		return err
+	}
 	b = append(b, '\n')
 	return writeFileAtomic(primary, b, 0600)
 }
 
 func saveAdminPassword(password string) error {
+	if database.Active() {
+		data, err := read_admin_database()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		history := data.History
+		if data.Hash != "" {
+			history = append([]string{data.Hash}, history...)
+		}
+		if err := validNewAdminPassword(password, history); err != nil {
+			return err
+		}
+		hash, err := hashPassword(password)
+		if err != nil {
+			return err
+		}
+		return saveAdminPasswordWithHistory(hash, data.History, data.Hash)
+	}
 	if err := validNewAdminPassword(password, nil); err != nil {
 		// allow saving bootstrap passwords without strength check when called from load migration?
 		// but enforce for explicit save via change-password; load path bypasses this

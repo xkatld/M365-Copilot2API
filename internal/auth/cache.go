@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"m365-copilot2api/internal/database"
 )
 
 type AccountToken struct {
@@ -47,6 +49,8 @@ type Store struct {
 	mu           sync.Mutex
 	path         string
 	data         Cache
+	committed    []AccountToken
+	sqlite       bool
 	nextIdx      int
 	inflight     map[string]*inflightRefresh
 }
@@ -257,17 +261,23 @@ func OpenStore(path string) (*Store, error) {
 	if path == "" {
 		path = CachePath()
 	}
-	cleanupStaleTmp(path)
-	s := &Store{path: path, data: Cache{Accounts: []AccountToken{}}}
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return s, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(b, &s.data); err != nil {
-		return nil, err
+	s := &Store{path: path, sqlite: database.Active(), data: Cache{Accounts: []AccountToken{}}}
+	if s.sqlite {
+		if err := database.View(s.load_sqlite); err != nil {
+			return nil, err
+		}
+	} else {
+		cleanupStaleTmp(path)
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(b, &s.data); err != nil {
+			return nil, err
+		}
 	}
 	for i := range s.data.Accounts {
 		a := &s.data.Accounts[i]
@@ -283,6 +293,7 @@ func OpenStore(path string) (*Store, error) {
 			a.ID = a.OID
 		}
 	}
+	s.committed = append([]AccountToken(nil), s.data.Accounts...)
 	return s, nil
 }
 
@@ -324,13 +335,21 @@ func (s *Store) AssignProxies(updates map[string]string) error {
 }
 
 func (s *Store) saveLocked() error {
+	if err := s.persist_locked(); err != nil {
+		s.data.Accounts = append([]AccountToken(nil), s.committed...)
+		return err
+	}
+	s.committed = append(s.committed[:0], s.data.Accounts...)
 	select {
 	case s.proxy_events <- struct{}{}:
 	default:
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		if filepath.Dir(s.path) != "/" && filepath.Dir(s.path) != "." {
-		}
+	return nil
+}
+
+func (s *Store) persist_locked() error {
+	if s.sqlite {
+		return database.Update(s.save_sqlite)
 	}
 	encData := Cache{Accounts: make([]AccountToken, len(s.data.Accounts))}
 	for i, a := range s.data.Accounts {
@@ -419,6 +438,9 @@ func (s *Store) SetAccountsBatch(ids []string, schedule, webSearch *bool, system
 		}
 		idx = append(idx, found)
 	}
+	if systemPrompt != nil && len(strings.TrimSpace(*systemPrompt)) > 8000 {
+		return 0, fmt.Errorf("system prompt too long (max 8000 chars)")
+	}
 	for _, i := range idx {
 		if schedule != nil {
 			s.data.Accounts[i].ScheduleDisabled = !*schedule
@@ -428,9 +450,6 @@ func (s *Store) SetAccountsBatch(ids []string, schedule, webSearch *bool, system
 		}
 		if systemPrompt != nil {
 			sp := strings.TrimSpace(*systemPrompt)
-			if len(sp) > 8000 {
-				return 0, fmt.Errorf("system prompt too long (max 8000 chars)")
-			}
 			s.data.Accounts[i].SystemPrompt = sp
 		}
 		s.data.Accounts[i].UpdatedAt = time.Now()

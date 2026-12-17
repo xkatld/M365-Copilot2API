@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"m365-copilot2api/internal/database"
 )
 
 type conversation struct {
@@ -22,6 +24,7 @@ type conversation struct {
 }
 
 type sessionStore struct {
+	load_error error
 	mu      sync.Mutex
 	path    string
 	data    map[string]conversation
@@ -35,7 +38,7 @@ func openSessionStore() *sessionStore {
 	}
 	s := &sessionStore{path: path, data: map[string]conversation{}}
 	s.persist = &persistStore{flush: s.flush}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := read_session_data("sessions", path, &s.load_error); err == nil {
 		if err := json.Unmarshal(b, &s.data); err != nil {
 			log.Printf("[sessions] failed to unmarshal %s: %v", path, err)
 		}
@@ -50,6 +53,9 @@ func (s *sessionStore) flush() error {
 	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if database.Active() {
+		return write_session_data("sessions", b, s.load_error)
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
@@ -113,6 +119,7 @@ type userSession struct {
 }
 
 type userSessionStore struct {
+	load_error error
 	mu      sync.Mutex
 	path    string
 	data    map[string]userSession
@@ -127,7 +134,7 @@ func openUserSessionStore(ttl time.Duration) *userSessionStore {
 	}
 	s := &userSessionStore{path: path, data: map[string]userSession{}, ttl: ttl}
 	s.persist = &persistStore{flush: s.flush}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := read_session_data("user_sessions", path, &s.load_error); err == nil {
 		if err := json.Unmarshal(b, &s.data); err != nil {
 			log.Printf("[user-sessions] failed to unmarshal %s: %v", path, err)
 		}
@@ -143,6 +150,9 @@ func (s *userSessionStore) flush() error {
 	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if database.Active() {
+		return write_session_data("user_sessions", b, s.load_error)
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err

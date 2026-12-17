@@ -46,6 +46,8 @@ func (s *Server) proxyPool(w http.ResponseWriter, r *http.Request) {
 	}
 	s.proxy_mu.Lock()
 	defer s.proxy_mu.Unlock()
+	s.settings.writer.Lock()
+	defer s.settings.writer.Unlock()
 	result := map[string]any{"ok": true}
 	v := s.settings.get()
 	policy := v.proxy_rules()
@@ -130,9 +132,16 @@ func (s *Server) proxyPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if changed {
-		v.ProxyPool = current
-		v.ProxyPolicy = &policy
-		if err := s.settings.save(v); err != nil {
+		if r.Method == http.MethodPut {
+			v.ProxyPolicy = &policy
+		} else {
+			v.ProxyPool = current
+		}
+		if err := validateSettings(v); err != nil {
+			writeOpenAIError(w, 400, "invalid_request_error", err.Error())
+			return
+		}
+		if err := s.settings.save_locked(v); err != nil {
 			writeOpenAIError(w, 500, "storage_error", "代理配置保存失败")
 			return
 		}

@@ -1788,10 +1788,12 @@ const _featureFlagDefs=[["enableMemoryV2","Memory V2"],["enableDeepWork","Deep W
 let _modelMappingsCache=[];
 let _upstreamTonesCache=[];
 function numOrUndef(id){const v=$(id).value.trim();if(!v)return undefined;const n=parseInt(v,10);return isNaN(n)?undefined:n;}
+let saved_settings=null,settings_busy=false;
 async function loadSettings(){
   try{
     const d=await api('/api/admin/settings');
     const v=d.settings||{};
+    saved_settings=v;
     $('setListen').value=v.listenAddress||'';
     $('setTimeout').value=v.chatTimeoutSeconds??'';
     $('setImageTimeout').value=v.imageTimeoutSeconds??'';
@@ -1833,6 +1835,8 @@ function addModelMapping(){
 }
 function delModelMapping(i){_modelMappingsCache.splice(i,1);renderModelMappings();}
 async function saveSettings(){
+  if(settings_busy||!saved_settings)return;
+  settings_busy=true;
   try{
     const body={modelMappings:_modelMappingsCache};
     const listen=$('setListen').value.trim();
@@ -1854,11 +1858,14 @@ async function saveSettings(){
     const as=$('setAutoStart');
     if(as)body.autoStart=as.checked;
     document.querySelectorAll('[data-ff]').forEach(c=>{body[c.dataset.ff]=c.checked;});
+    for(const key of Object.keys(body))if(JSON.stringify(body[key])===JSON.stringify(saved_settings[key]))delete body[key];
     const resp=await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});
-    if(resp&&resp.autoStartError)showNotice(T('Autostart setup failed: ')+resp.autoStartError,'error');
+    if(!resp?.settings)throw new Error('未收到已保存的配置');
+    saved_settings=resp.settings;
+    if(resp.autoStartError)showNotice(T('Autostart setup failed: ')+resp.autoStartError,'error');
     else if(resp&&resp.autoStartApplied!==undefined)showNotice(resp.autoStartApplied?T('Autostart enabled'):T('Autostart disabled'),'success');
-    showNotice(T('Settings saved'),'success');
-  }catch(e){showNotice(e.message,'error');}
+    if(!resp.autoStartError)showNotice(T('Settings saved'),'success');
+  }catch(e){showNotice(e.message,'error');}finally{settings_busy=false;}
 }
 
 setInterval(()=>{if($('page-accounts').style.display!=='none')loadAccounts();},15000);

@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"m365-copilot2api/internal/database"
 )
 
 type apiKeyRecord struct {
@@ -24,6 +27,8 @@ type apiKeyRecord struct {
 }
 type apiKeyStore struct {
 	mu      sync.Mutex
+	mutation sync.Mutex
+	load_err error
 	Path    string
 	Keys    []apiKeyRecord `json:"keys"`
 	persist *persistStore
@@ -35,13 +40,25 @@ func newAPIKeyStore(path string) *apiKeyStore {
 	return s
 }
 
-func openAPIKeys() *apiKeyStore {
+func api_keys_path() string {
 	p := strings.TrimSpace(os.Getenv("M365_API_KEYS"))
 	if p == "" {
 		h, _ := os.UserHomeDir()
 		p = filepath.Join(h, ".config", "m365-copilot2api", "api-keys.json")
 	}
+	return p
+}
+
+func openAPIKeys() *apiKeyStore {
+	p := api_keys_path()
 	s := newAPIKeyStore(p)
+	if database.Active() {
+		s.Keys, s.load_err = load_admin_list("api_keys", key_record_id)
+		if s.load_err != nil {
+			log.Printf("密钥读取失败: %v", s.load_err)
+		}
+		return s
+	}
 	b, e := os.ReadFile(p)
 	if e == nil && json.Unmarshal(b, s) == nil {
 		migrated := false
@@ -62,6 +79,13 @@ func openAPIKeys() *apiKeyStore {
 }
 func (s *apiKeyStore) flush() error {
 	s.mu.Lock()
+	if database.Active() {
+		defer s.mu.Unlock()
+		if s.load_err != nil {
+			return s.load_err
+		}
+		return save_admin_list("api_keys", s.Keys, key_record_id)
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	s.mu.Unlock()
 	if err != nil {
@@ -74,6 +98,11 @@ func (s *apiKeyStore) flush() error {
 }
 func keyHash(k string) string { h := sha256.Sum256([]byte(k)); return hex.EncodeToString(h[:]) }
 func (s *apiKeyStore) create(name string) (apiKeyRecord, string, error) {
+	s.mutation.Lock()
+	defer s.mutation.Unlock()
+	if s.load_err != nil {
+		return apiKeyRecord{}, "", s.load_err
+	}
 	b := make([]byte, 32)
 	if _, e := rand.Read(b); e != nil {
 		return apiKeyRecord{}, "", e
@@ -105,6 +134,11 @@ func (s *apiKeyStore) list() []apiKeyRecord {
 	return out
 }
 func (s *apiKeyStore) revoke(id string) (bool, error) {
+	s.mutation.Lock()
+	defer s.mutation.Unlock()
+	if s.load_err != nil {
+		return false, s.load_err
+	}
 	s.mu.Lock()
 	for i := range s.Keys {
 		if s.Keys[i].ID == id && !s.Keys[i].Revoked {
@@ -125,6 +159,11 @@ func (s *apiKeyStore) revoke(id string) (bool, error) {
 
 // delete physically removes a key record, rolling back on persistence failure.
 func (s *apiKeyStore) delete(id string) (bool, error) {
+	s.mutation.Lock()
+	defer s.mutation.Unlock()
+	if s.load_err != nil {
+		return false, s.load_err
+	}
 	s.mu.Lock()
 	for i := range s.Keys {
 		if s.Keys[i].ID != id {
@@ -146,6 +185,11 @@ func (s *apiKeyStore) delete(id string) (bool, error) {
 }
 
 func (s *apiKeyStore) update(id, name string, revoked *bool) (bool, error) {
+	s.mutation.Lock()
+	defer s.mutation.Unlock()
+	if s.load_err != nil {
+		return false, s.load_err
+	}
 	s.mu.Lock()
 	found := false
 	var oldName string

@@ -7,11 +7,15 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"m365-copilot2api/internal/database"
 )
 
 const maxCacheStatKeys = 1024
 
 type CacheStats struct {
+	load_error error
+	loaded     bool
 	mu sync.Mutex
 
 	TotalRequests  int64         `json:"total_requests"`
@@ -54,20 +58,32 @@ type KeyStat struct {
 	LastUsed      time.Time `json:"last_used"`
 }
 
-var cacheStats = openCacheStats()
+var cacheStats = new_cache_stats()
 
-func openCacheStats() *CacheStats {
-	p := statsPath()
-	s := &CacheStats{KeyStats: make(map[string]*KeyStat), path: p}
-	b, err := os.ReadFile(p)
-	if err == nil {
-		json.Unmarshal(b, s)
-		if s.KeyStats == nil {
-			s.KeyStats = make(map[string]*KeyStat)
-		}
-	}
+func new_cache_stats() *CacheStats {
+	s := &CacheStats{KeyStats: make(map[string]*KeyStat), path: statsPath()}
 	s.persist = &persistStore{flush: s.flush}
 	return s
+}
+
+func openCacheStats() *CacheStats {
+	s := new_cache_stats()
+	s.load_stats_locked()
+	return s
+}
+
+func (s *CacheStats) load_stats_locked() {
+	if s.loaded || s.path == "" {
+		return
+	}
+	s.loaded = true
+	b, err := read_session_data("cache_stats", s.path, &s.load_error)
+	if err == nil {
+		_ = json.Unmarshal(b, s)
+	}
+	if s.KeyStats == nil {
+		s.KeyStats = make(map[string]*KeyStat)
+	}
 }
 
 func statsPath() string {
@@ -77,6 +93,7 @@ func statsPath() string {
 
 func (s *CacheStats) RecordRequest(apiKey string, hit bool, tokensSent, tokensSaved int64, activeSessions int) {
 	s.mu.Lock()
+	s.load_stats_locked()
 	defer s.mu.Unlock()
 
 	s.TotalRequests++
@@ -130,6 +147,7 @@ func (s *CacheStats) RecordRequest(apiKey string, hit bool, tokensSent, tokensSa
 
 func (s *CacheStats) GetStats() statsSnapshot {
 	s.mu.Lock()
+	s.load_stats_locked()
 	defer s.mu.Unlock()
 	keys := make(map[string]*KeyStat, len(s.KeyStats))
 	for k, v := range s.KeyStats {
@@ -152,6 +170,7 @@ func (s *CacheStats) GetStats() statsSnapshot {
 
 func (s *CacheStats) Reset() {
 	s.mu.Lock()
+	s.load_stats_locked()
 	defer s.mu.Unlock()
 	s.TotalRequests = 0
 	s.CacheHits = 0
@@ -166,10 +185,14 @@ func (s *CacheStats) Reset() {
 
 func (s *CacheStats) flush() error {
 	s.mu.Lock()
+	s.load_stats_locked()
 	b, err := json.MarshalIndent(s, "", "  ")
 	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if database.Active() {
+		return write_session_data("cache_stats", b, s.load_error)
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err

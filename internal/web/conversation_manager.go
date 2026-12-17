@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"m365-copilot2api/internal/database"
 )
 
 type ConversationCleanupMode string
@@ -29,6 +31,7 @@ type managedConversation struct {
 }
 
 type conversationManager struct {
+	load_error error
 	mu        sync.Mutex
 	path      string
 	data      map[string]managedConversation
@@ -79,7 +82,7 @@ func openConversationManager() *conversationManager {
 }
 
 func (cm *conversationManager) loadLocked() {
-	b, err := os.ReadFile(cm.path)
+	b, err := read_session_data("conversations", cm.path, &cm.load_error)
 	if err != nil {
 		return
 	}
@@ -105,6 +108,9 @@ func (cm *conversationManager) flush() error {
 	cm.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if database.Active() {
+		return write_session_data("conversations", b, cm.load_error)
 	}
 	return writeFileAtomic(cm.path, b, 0o600)
 }

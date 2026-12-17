@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"m365-copilot2api/internal/database"
 )
 
 // sessionBinding 璁板綍涓€娆″唴瀹归敭澶嶇敤鐨勪細璇濄€侷dentity 瀛楁锛圛P/user锛変粎浣?
@@ -42,6 +44,7 @@ type sessionBinding struct {
 }
 
 type sessionResolver struct {
+	load_error error
 	mu          sync.Mutex
 	path        string
 	sessions    map[string]sessionBinding
@@ -103,7 +106,7 @@ func openSessionResolver() *sessionResolver {
 }
 
 func (sr *sessionResolver) loadLocked() {
-	if b, err := os.ReadFile(sr.path); err == nil {
+	if b, err := read_session_data("session_mappings", sr.path, &sr.load_error); err == nil {
 		var list []sessionBinding
 		if err := json.Unmarshal(b, &list); err == nil {
 			now := time.Now().UTC()
@@ -128,6 +131,9 @@ func (sr *sessionResolver) flush() error {
 	sr.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if database.Active() {
+		return write_session_data("session_mappings", b, sr.load_error)
 	}
 	return writeFileAtomic(sr.path, b, 0o600)
 }
