@@ -15,7 +15,7 @@ func writeToolResponse(w http.ResponseWriter, id, model string, stream bool, sen
 			msg["reasoning_content"] = reasoning
 		}
 	}
-	pt := 0
+	var pt int64
 	if len(prompts) > 0 {
 		pt = EstimateTokens(prompts[0])
 	}
