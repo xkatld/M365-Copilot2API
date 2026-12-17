@@ -2414,9 +2414,17 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 	// Normalize tools once. Selection is always made by the upstream model;
 	// the gateway only validates its structured decision and converts protocols.
 	toolMaps := make([]map[string]any, 0, len(body.Tools))
+	workspace_hint := false
 	for _, tool := range body.Tools {
 		var f map[string]any
 		_ = json.Unmarshal(tool.Function, &f)
+		if name, ok := f["name"].(string); ok && !workspace_hint && body.ToolChoice != "none" {
+			switch strings.ToLower(name) {
+			case "read", "write", "edit", "read_file", "write_file", "edit_file", "apply_patch":
+				workspace_hint = true
+				answerPrompt += "\nFor local workspace operations, request the caller's declared tools and wait for their results. Do not substitute a cloud sandbox."
+			}
+		}
 		toolMaps = append(toolMaps, map[string]any{"type": tool.Type, "function": f})
 	}
 	if body.ToolChoice == nil && len(toolMaps) > 0 {
@@ -2495,7 +2503,7 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 			if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 				calls = calls[:1]
 			}
-			_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), true, body.shouldSendStreamUsage(), calls, routeRes)
+			_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), true, body.shouldSendStreamUsage(), calls, routeRes, prompt)
 			return
 		}
 	}
@@ -2538,11 +2546,7 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 		var streamedTools []detectedToolCall
 		first := true
 		identityFilter := newPublicIdentityStreamFilter(model)
-		emitText := func(part string) error {
-			if part == "" {
-				return nil
-			}
-			part = identityFilter.Push(part)
+		write_content := func(part string) error {
 			if part == "" {
 				return nil
 			}
@@ -2559,6 +2563,9 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			return nil
+		}
+		emitText := func(part string) error {
+			return write_content(identityFilter.Push(part))
 		}
 		reasoningFilter := newPublicReasoningStreamFilter()
 		emitReasoning := func(part string) error {
@@ -2814,9 +2821,9 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 				s.accountPool.MarkImageLimited(acc.ID)
 			}
 		}
-		if text.Len() == 0 && strings.TrimSpace(res.Text) != "" {
-			text.WriteString(res.Text)
-			pending.WriteString(res.Text)
+		if len(res.Text) > text.Len() && strings.HasPrefix(res.Text, text.String()) {
+			pending.WriteString(res.Text[text.Len():])
+			text.WriteString(res.Text[text.Len():])
 		}
 		rawCalls := streamedTools
 		if len(rawCalls) == 0 {
@@ -2859,7 +2866,7 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 			if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 				calls = calls[:1]
 			}
-			_ = writeToolResponse(w, id, model, true, body.shouldSendStreamUsage(), calls, toolResult)
+			_ = writeToolResponse(w, id, model, true, body.shouldSendStreamUsage(), calls, toolResult, prompt)
 			if body.User != "" && res.ConversationID != "" {
 				s.userSessions.Put(tenantFromRequest(r), body.User, res.ConversationID, res.SessionID, acc.ID)
 			}
@@ -2872,6 +2879,9 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := emitText(pending.String()); err != nil {
 			log.Printf("[req-trace] id=%s stage=stream_write err=%v", requestID, err)
+			return
+		}
+		if err := write_content(identityFilter.Flush()); err != nil {
 			return
 		}
 		if err := emitReasoning(reasoningFilter.Flush()); err != nil {
@@ -2954,7 +2964,7 @@ func (s *Server) openaiChat(w http.ResponseWriter, r *http.Request) {
 			if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 				calls = calls[:1]
 			}
-			_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), body.Stream, body.shouldSendStreamUsage(), calls, routeRes)
+			_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), body.Stream, body.shouldSendStreamUsage(), calls, routeRes, prompt)
 			return
 		}
 		if fmt.Sprint(body.ToolChoice) == "required" {
@@ -2976,7 +2986,7 @@ APPLICATION_REQUEST_AND_EVIDENCE:
 					if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 						calls = calls[:1]
 					}
-					_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), body.Stream, body.shouldSendStreamUsage(), calls, retryRes)
+					_ = writeToolResponse(w, "chatcmpl-"+uuid.NewString(), firstNonEmpty(body.Model, "m365-copilot"), body.Stream, body.shouldSendStreamUsage(), calls, retryRes, prompt)
 					return
 				}
 			}
@@ -3370,7 +3380,7 @@ APPLICATION_REQUEST_AND_EVIDENCE:
 			if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 				calls = calls[:1]
 			}
-			_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, res)
+			_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, res, prompt)
 			return
 		}
 	}
@@ -3382,7 +3392,7 @@ APPLICATION_REQUEST_AND_EVIDENCE:
 			if body.ParallelToolCalls != nil && !*body.ParallelToolCalls && len(calls) > 1 {
 				calls = calls[:1]
 			}
-			_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, res)
+			_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, res, prompt)
 			return
 		}
 	}
@@ -3408,7 +3418,7 @@ APPLICATION_REQUEST_AND_EVIDENCE:
 					calls[i].ID = scopedCallID(calls[i].Name, string(calls[i].Arguments), i, scope)
 				}
 				calls = limitToolCalls(calls, adaptiveToolCallLimit(calls, configuredToolCallLimit(s.settings)))
-				_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, routeRes)
+				_ = writeToolResponse(w, id, model, body.Stream, body.shouldSendStreamUsage(), calls, routeRes, prompt)
 				return
 			}
 		}

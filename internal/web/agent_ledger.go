@@ -18,7 +18,7 @@ type toolEvidence struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
-	Result    string `json:"result"`
+	Result    string `json:"-"`
 	Failed    bool   `json:"failed"`
 }
 
@@ -56,6 +56,12 @@ func compactToolResult(s string, limit int) string {
 	if tail < 80 {
 		tail = 80
 	}
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	for tail > 0 && !utf8.RuneStart(s[len(s)-tail]) {
+		tail--
+	}
 	return s[:head] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", len(s)-head-tail) + s[len(s)-tail:]
 }
 
@@ -85,7 +91,7 @@ func buildAgentLedger(messages []oaiMsg) agentLedger {
 		}
 		if m.Role == "tool" {
 			if e, ok := calls[m.ToolCallID]; ok {
-				e.Result = compactToolResult(contentToString(m.Content), 4000)
+				e.Result = strings.TrimSpace(contentToString(m.Content))
 				e.Failed = !strings.HasPrefix(e.Result, "Success. Updated the following files:") && failureSignal.MatchString(e.Result)
 				calls[m.ToolCallID] = e
 			}
@@ -153,7 +159,7 @@ func (l agentLedger) RouterContext() string {
 		RepeatedCall bool           `json:"repeated_call"`
 	}
 	b, _ := json.Marshal(compact{l.Completed, l.Pending, l.RepeatedCall})
-	hint := "Use only this compact evidence. A completed call is final evidence; do not issue the same name and arguments again."
+	hint := "Use the tool result messages for content and this ledger for call status. A completed call is final evidence; do not issue the same name and arguments again."
 	if l.RepeatedFailure {
 		hint += " The same call failed repeatedly; change strategy instead of retrying unchanged."
 	}

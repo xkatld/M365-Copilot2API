@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-func writeToolResponse(w http.ResponseWriter, id, model string, stream bool, sendUsage bool, calls []detectedToolCall, res chathub.Result) error {
+func writeToolResponse(w http.ResponseWriter, id, model string, stream bool, sendUsage bool, calls []detectedToolCall, res chathub.Result, prompts ...string) error {
 	toolCalls := toolCallMaps(calls)
 	msg := map[string]any{"role": "assistant", "content": nil, "tool_calls": toolCalls}
 	if res.Reasoning != "" {
@@ -15,11 +15,11 @@ func writeToolResponse(w http.ResponseWriter, id, model string, stream bool, sen
 			msg["reasoning_content"] = reasoning
 		}
 	}
-	pt := EstimateTokens(res.Text)
-	for _, tc := range calls {
-		pt += EstimateTokens(string(tc.Arguments))
+	pt := 0
+	if len(prompts) > 0 {
+		pt = EstimateTokens(prompts[0])
 	}
-	ct := EstimateTokens(res.Text)
+	ct := EstimateTokens(mustJSON(toolCalls)) + EstimateTokens(res.Reasoning)
 	if stream {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
