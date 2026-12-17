@@ -597,11 +597,11 @@ if (response.output_text) {
 <div class="pool_bar"><strong id="proxy_summary"></strong><span role="status" id="proxy_refresh"></span></div>
 <div class="card"><div class="card-body"><div class="pool_bar">
 <input class="form-input" style="flex:1 1 145px" id="pool_search" type="search" oninput="pool_render(1)"><select class="form-input" id="pool_state" onchange="pool_render(1)"></select><select id="pool_protocol" class="form-input" onchange="pool_render(1)"><option value="" data-px="All protocols"></option><option>HTTP</option><option>HTTPS</option><option>SOCKS5</option></select>
-<button class="btn" onclick="loadProxies()" data-px="Refresh"></button><button class="btn" onclick="proxyCheckAll()" data-px="Check all"></button><button id="pool_assign" class="btn primary" onclick="pool_action(async()=>{await api(PROXY_POOL+'?action=assign',{method:'PUT'});showNotice(T('Assignment finished'),'success')})" data-px="Assign now"></button></div>
+<button class="btn" onclick="loadProxies()" data-px="Refresh"></button><button class="btn" onclick="proxyCheckAll()" data-px="Check all"></button><button class="btn" id="pool_rebalance" data-px="Rebalance" onclick="pool_action(async()=>{await api(PROXY_POOL+'?action=rebalance',{method:'PUT'});showNotice(T('Rebalanced'),'success')})"></button><button id="pool_assign" class="btn primary" onclick="pool_action(async()=>{await api(PROXY_POOL+'?action=assign',{method:'PUT'});showNotice(T('Assignment finished'),'success')})" data-px="Assign now"></button></div>
 <div class="table-wrap" style="overflow-x:auto"><table class="table"><thead><tr id="pool_header"></tr></thead><tbody id="proxyRows"></tbody></table></div>
 <div class="pool_bar"><span style="margin-right:auto" id="pool_count"></span><button id="pool_prev" class="btn" onclick="pool_render(pool_page-1)" data-px="Previous"></button><span id="pool_page_no"></span><button id="pool_next" class="btn" onclick="pool_render(pool_page+1)" data-px="Next"></button></div></div></div>
 <dialog id="pool_import"><div class="card-body"><h3 data-px="Bulk import"></h3><div class="pool_bar"><button class="btn" onclick="$('pool_file').hidden=true;$('proxyInput').focus()" data-px="Paste text"></button><button class="btn" onclick="$('pool_file').hidden=false;$('pool_file').click()" data-px="Import file"></button></div><input hidden id="pool_file" type="file" accept=".txt,text/plain" onchange="read_proxy_file(this)"><textarea id="proxyInput" rows="7" class="form-input" spellcheck="false" autocomplete="off" oninput="$('proxy_result').textContent=''" ></textarea><details><summary data-px="Supported formats"></summary><code>host:port<br>host:port:user:pass<br>http://user:pass@host:port<br>https://host:port<br>socks5://host:port</code></details><div id="proxy_result" role="status" style="white-space:pre-line;max-height:140px;overflow:auto"></div><div class="pool_bar"><button class="btn" onclick="$('pool_import').close()" data-px="Cancel"></button><button class="btn" onclick="add_proxies(true)" data-px="Preview"></button><button class="btn primary" onclick="add_proxies(false)" data-px="Import"></button></div></div></dialog>
-<dialog id="pool_settings"><div class="card-body"><h3><span data-px="Scheduling"></span> <small id="proxy_dirty"></small></h3><fieldset id="proxy_policy" disabled style="display:grid;gap:14px;border:none;margin-top:16px"><label><span data-px="Auto assignment"></span><input id="pool_enabled" type="checkbox"></label><label><span data-px="Failover"></span><input id="pool_replace" type="checkbox"></label><label><span data-px="Automatic recovery"></span><input id="pool_recover" type="checkbox"></label><label><span data-px="Accounts per proxy"></span><input id="pool_capacity" class="form-input" type="number" min="1"></label><label><span data-px="Check interval in seconds"></span><input id="pool_interval" class="form-input" type="number" min="1"></label><label><span data-px="Failure threshold"></span><input id="pool_threshold" class="form-input" type="number" min="1"></label><div class="pool_bar"><button class="btn" onclick="$('pool_settings').close()" data-px="Cancel"></button><button class="btn primary" onclick="save_proxy_policy()" data-px="Save policy"></button></div></fieldset></div></dialog></section>
+<dialog id="pool_settings"><div class="card-body"><h3><span data-px="Scheduling"></span> <small id="proxy_dirty"></small></h3><fieldset id="proxy_policy" disabled style="display:grid;gap:14px;border:none;margin-top:16px"><label><span data-px="Auto assignment"></span><input id="pool_enabled" type="checkbox"></label><label><span data-px="Failover"></span><input id="pool_replace" type="checkbox"></label><label><span data-px="Automatic recovery"></span><input id="pool_recover" type="checkbox"></label><label><span data-px="Assignment mode"></span><select id="pool_mode" class="form-input" onchange="pool_mode_changed()"><option value="exclusive" data-px="Exclusive"></option><option value="shared" data-px="Limited sharing"></option><option value="round_robin" data-px="Round robin"></option></select></label><small id="pool_mode_hint"></small><label><span data-px="Automatic balancing"></span><input type="checkbox" id="pool_autoBalance"></label><label><span data-px="Accounts per proxy"></span><input id="pool_capacity" class="form-input" type="number" min="1"></label><label><span data-px="Check interval in seconds"></span><input id="pool_interval" class="form-input" type="number" min="1"></label><label><span data-px="Failure threshold"></span><input id="pool_threshold" class="form-input" type="number" min="1"></label><div class="pool_bar"><button class="btn" onclick="$('pool_settings').close()" data-px="Cancel"></button><button class="btn primary" onclick="save_proxy_policy()" data-px="Save policy"></button></div></fieldset></div></dialog></section>
 
       <!-- Model Test -->
       <section id="page-modeltest" style="display:none">
@@ -950,6 +950,7 @@ function preferredLocale(){
   return 'zh-CN';
 }
 for(const [key,value] of Object.entries({'Proxy Pool':'代理池管理','Bulk import':'批量导入',Scheduling:'调度策略','All statuses':'全部状态','All protocols':'全部协议',Refresh:'刷新','Check all':'全部检测','Assign now':'立即分配',Previous:'上一页',Next:'下一页','Paste text':'文本粘贴','Import file':'文件导入','Supported formats':'支持格式',Cancel:'取消',Preview:'预览',Import:'确认导入','Auto assignment':'自动分配',Failover:'故障替换','Automatic recovery':'自动恢复','Accounts per proxy':'单代理容量','Check interval in seconds':'检测间隔秒数','Failure threshold':'失败阈值','Save policy':'保存策略',Healthy:'健康',Idle:'空闲',Checking:'检测中','Not tested':'未检测',Unstable:'暂时异常',Failed:'已失效',Total:'总计',Unhealthy:'异常',Waiting:'等待分配',Accounts:'绑定账号',Address:'地址',Protocol:'协议',Status:'状态',Latency:'延迟',Failures:'失败次数','Last check':'最近检测',Actions:'操作',Delete:'删除',Search:'搜索代理地址',On:'开启',Off:'关闭','No matches':'暂无匹配代理','Assignment finished':'已执行分配',Ready:'可导入',Added:'新增',Duplicates:'重复',Line:'行','20 per page':'每页20条','Every 15 seconds':'每15秒刷新','Check complete':'检测完成','Policy saved':'策略已保存','One proxy per line':'每行一个代理地址'}))localeText[key]={...localeText[key],'zh-CN':value,'zh-TW':value};
+for(const [key,value] of Object.entries({'Exclusive':'独占绑定','Limited sharing':'限量共享','Round robin':'自动轮询','Automatic balancing':'自动均衡','Rebalance':'重新均衡','Rebalanced':'已重新均衡','Assignment mode':'分配模式','Choose round robin for unlimited sharing':'选择自动轮询可不限量共享代理','Unlimited sharing; manual assignments stay fixed':'绑定数量不限，保留手动绑定'}))localeText[key]={'zh-CN':value,'zh-TW':value};
 let currentLocale=preferredLocale();
 let localeObserver=null;
 function localeReverse(){const out={};Object.entries(localeText).forEach(([en,v])=>{if(v&&typeof v==='object'){Object.values(v).forEach(t=>{if(t&&!out[t])out[t]=en;});}else if(v&&!out[v]){out[v]=en;}});return out;}
@@ -1585,7 +1586,12 @@ async function cleanupAll(){
 }
 
 const PROXY_POOL='/api/admin/proxy-pool';
-const POOL_FLAGS=['enabled','replace','recover'];
+const POOL_FLAGS=['enabled','replace','recover','autoBalance'];
+function pool_mode_changed(){
+  const mode=$('pool_mode').value;
+  $('pool_capacity').parentElement.style.display=mode==='shared'?'flex':'none';
+  $('pool_mode_hint').textContent=T(mode==='round_robin'?'Unlimited sharing; manual assignments stay fixed':'Choose round robin for unlimited sharing');
+}
 const POOL_LIMITS=['capacity','interval','threshold'];
 let pool_policy=null,pool_dirty=false,pool_busy=false,pool_loading=false,pool_version=0;
 $('proxy_policy').oninput=()=>{
@@ -1594,6 +1600,7 @@ $('proxy_policy').oninput=()=>{
 };
 function reset_proxy_policy(){
   if(!pool_policy)return;
+  $('pool_mode').value=pool_policy.mode;pool_mode_changed();
   for(const key of POOL_FLAGS)$('pool_'+key).checked=pool_policy[key];
   for(const key of POOL_LIMITS)$('pool_'+key).value=pool_policy[key];
   pool_dirty=false;
@@ -1628,7 +1635,7 @@ function pool_render(page){
   $('pool_page_no').textContent=pool_page+' / '+pages;
   $('pool_next').disabled=pool_page===pages;
   $('pool_prev').disabled=pool_page===1;
-  $('pool_assign').disabled=!pool_policy.enabled;
+  $('pool_rebalance').disabled=$('pool_assign').disabled=!pool_policy.enabled;
   const table=$('proxyRows');table.replaceChildren();
   if(!rows.length){const c=table.insertRow().insertCell();c.colSpan=8;c.textContent=T('No matches')}
   for(const p of rows.slice(20*(pool_page-1),20*pool_page)){
@@ -1636,7 +1643,7 @@ function pool_render(page){
     for(const v of [host||'—',host?scheme.toUpperCase():'—',T(state),p.healthy?p.latencyMs+' ms':'—',p.failures,p.checkedAt?new Date(p.checkedAt).toLocaleString():'—'])row.insertCell().textContent=v;
     row.cells[2].style.color=POOL_COLORS[state];
     const detail=document.createElement('details'),summary=document.createElement('summary');
-    summary.textContent=p.accounts.length+'/'+pool_policy.capacity;detail.append(summary);
+    summary.textContent=p.accounts.length+'/'+(pool_policy.mode==='round_robin'?'∞':pool_policy.mode==='exclusive'?1:pool_policy.capacity);detail.append(summary);
     for(const id of p.accounts){const line=document.createElement('div');line.textContent=id;detail.append(line)}
     row.insertCell().append(detail);
     const button=document.createElement('button');button.className='btn btn-sm danger';button.textContent=T('Delete');button.disabled=!p.id||pool_busy;
@@ -1663,7 +1670,7 @@ async function loadProxies(){
     $('pool_state').value=selected;
     $('pool_header').replaceChildren(...['Address','Protocol','Status','Latency','Failures','Last check','Accounts','Actions'].map(k=>{const h=document.createElement('th');h.textContent=T(k);return h}));
     $('proxy_metrics').replaceChildren(...Object.entries({Total:rows.length,Healthy:healthy,Unhealthy:rows.filter(p=>p.checkedAt&&!p.healthy).length,Idle:rows.filter(p=>p.healthy&&!p.accounts.length).length}).map(([k,v])=>{const c=document.createElement('div');c.className='card card-body';c.textContent=T(k);const n=document.createElement('strong');n.style.cssText='display:block;font-size:26px;color:'+(POOL_COLORS[k]||(k==='Unhealthy'?'#c25d06':'inherit'));n.textContent=v;c.append(n);return c}));
-    $('proxy_summary').textContent=[T('Auto assignment')+' '+T(pool_policy.enabled?'On':'Off'),T('Failover')+' '+T(pool_policy.replace?'On':'Off'),T('Accounts')+' '+bound,T('Waiting')+' '+waiting].join(' · ');
+    $('proxy_summary').textContent=[T({exclusive:'Exclusive',shared:'Limited sharing',round_robin:'Round robin'}[pool_policy.mode]),T('Auto assignment')+' '+T(pool_policy.enabled?'On':'Off'),T('Failover')+' '+T(pool_policy.replace?'On':'Off'),T('Accounts')+' '+bound,T('Waiting')+' '+waiting].join(' · ');
     $('proxy_refresh').textContent=T('Every 15 seconds');
     pool_render(pool_page);
     if(!$('pool_settings').open)reset_proxy_policy();
@@ -1725,9 +1732,10 @@ function add_proxies(preview){
 function save_proxy_policy(){
   if(!pool_dirty)return;
   const policy={};
+  policy.mode=$('pool_mode').value;
   for(const key of POOL_FLAGS)policy[key]=$('pool_'+key).checked;
   for(const key of POOL_LIMITS){
-    const value=$('pool_'+key).valueAsNumber;
+    const value=key==='capacity'&&policy.mode!=='shared'?pool_policy.capacity:$('pool_'+key).valueAsNumber;
     if(!Number.isSafeInteger(value)||value<(key==='interval'?10:1))return showNotice('请输入正整数，检测间隔至少 10 秒','error');
     policy[key]=value;
   }

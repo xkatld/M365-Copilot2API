@@ -3,10 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 
 const POOL = "/api/admin/proxy-pool";
-const FLAGS = { enabled: "启用代理池", replace: "故障替换", recover: "自动恢复" };
+const MODES = {exclusive:"独占绑定",shared:"限量共享",round_robin:"自动轮询"};
+const FLAGS = { autoBalance: "自动均衡", enabled: "启用代理池", replace: "故障替换", recover: "自动恢复" };
 const LIMITS = { capacity: "单代理容量", interval: "检测间隔 秒", threshold: "失败阈值" };
 const LIMIT_KEYS = Object.keys(LIMITS) as (keyof typeof LIMITS)[];
-type Policy = Record<keyof typeof FLAGS, boolean> & Record<keyof typeof LIMITS, number>;
+type Policy = {mode:keyof typeof MODES} & Record<keyof typeof FLAGS, boolean> & Record<keyof typeof LIMITS, number>;
 type Proxy = {
   id: string;
   url: string;
@@ -135,7 +136,7 @@ export function ProxiesPage({ push }: { push: Push }) {
     run(async () => {
       await api(`${POOL}?action=${action}`, {method:"PUT",body:action === "policy" ? JSON.stringify(draft) : undefined});
       if (action === "policy") modal.current?.close();
-      push(tr(action === "check" ? "检测完成" : action === "assign" ? "已执行分配" : "策略已保存"), "success");
+      push(tr(action === "check" ? "检测完成" : action === "rebalance" ? "已重新均衡" : action === "assign" ? "已执行分配" : "策略已保存"), "success");
     }).finally(() => set_checking(false));
   }
   const filtered = rows.filter(p => endpoint(p.url).toLowerCase().includes(query.toLowerCase().trim()) && (!protocol || endpoint(p.url).startsWith(protocol+":")) && (!status || state(p) === status));
@@ -151,7 +152,7 @@ export function ProxiesPage({ push }: { push: Push }) {
       {Object.entries(stats).map(([key,value],i)=><div key={key} className="card"><div className="card-body">{tr(key)}<strong style={{display:"block",fontSize:26,color:["inherit",colors.健康,colors.暂时异常,colors.空闲][i]}}>{policy?value:"—"}</strong></div></div>)}
     </div>
     <div className="card"><div className="card-body" style={layout}>
-      {policy && <>{tr("自动分配")} {tr(policy.enabled?"开启":"关闭")} · {tr("故障替换")} {tr(policy.replace?"开启":"关闭")} · {tr("绑定账号")} {rows.reduce((n,p)=>n+p.accounts.length,0)} · {tr("等待分配")} {waiting}</>}
+      {policy && <>{tr(MODES[policy.mode])} · {tr("自动分配")} {tr(policy.enabled?"开启":"关闭")} · {tr("故障替换")} {tr(policy.replace?"开启":"关闭")} · {tr("绑定账号")} {rows.reduce((n,p)=>n+p.accounts.length,0)} · {tr("等待分配")} {waiting}</>}
       <span role="status">{tr(stale?"刷新失败":checking?"检测中":policy?"每15秒刷新":"加载中")}</span>
     </div></div>
     <div className="card" style={{minWidth:0}}>
@@ -162,6 +163,7 @@ export function ProxiesPage({ push }: { push: Push }) {
         <button className="btn" disabled={busy} onClick={load}>{tr("刷新")}</button>
         <button className="btn" disabled={busy||!rows.length} onClick={()=>act("check")}>{tr(checking?"检测中":"全部检测")}</button>
         <button className="btn primary" disabled={busy||!policy?.enabled} onClick={()=>act("assign")}>{tr("立即分配")}</button>
+        <button className="btn" disabled={busy||!policy?.enabled} onClick={()=>act("rebalance")}>{tr("重新均衡")}</button>
       </div>
       <div className="table-wrap" style={{overflowX:"auto"}}><table className="table"><thead><tr>{["代理地址","协议","状态","延迟","失败次数","最近检测","绑定账号","操作"].map(k=><th key={k}>{tr(k)}</th>)}</tr></thead><tbody>
         {!filtered.length && <tr><td colSpan={8} className="empty">{tr(stale?"刷新失败":policy?"暂无匹配代理":"加载中")}</td></tr>}
@@ -169,7 +171,7 @@ export function ProxiesPage({ push }: { push: Push }) {
           const [scheme,host] = endpoint(p.url).split("://");
           const label=state(p);
           return <tr key={p.id}><td>{host||"—"}</td><td>{host?scheme.toUpperCase():"—"}</td><td style={{color:colors[label],whiteSpace:"nowrap"}}>● {tr(label)}</td><td>{p.healthy?`${p.latencyMs} ms`:"—"}</td><td>{p.failures}</td><td>{p.checkedAt?new Date(p.checkedAt).toLocaleString():"—"}</td>
-            <td><details><summary style={{cursor:"pointer"}}>{p.accounts.length}/{policy?.capacity}</summary>{p.accounts.map(id=><div key={id}>{id}</div>)}</details></td>
+            <td><details><summary style={{cursor:"pointer"}}>{p.accounts.length}/{policy?.mode==="round_robin"?"∞":policy?.mode==="exclusive"?1:policy?.capacity}</summary>{p.accounts.map(id=><div key={id}>{id}</div>)}</details></td>
             <td><button className="btn btn-sm danger" disabled={busy||!p.id} onClick={()=>{if(confirm(`${tr("确认删除代理")} ${host}?`)) run(async()=>{await api(`${POOL}?id=${encodeURIComponent(p.id)}`,{method:"DELETE"})})}}>{tr("删除")}</button></td></tr>;
         })}
       </tbody></table></div>
@@ -185,8 +187,10 @@ export function ProxiesPage({ push }: { push: Push }) {
           <details><summary>{tr("支持格式")}</summary><code>host:port<br/>host:port:user:pass<br/>http://user:pass@host:port<br/>https://host:port<br/>socks5://host:port</code></details>
           <div role="status" style={{whiteSpace:"pre-line",maxHeight:135,overflow:"auto"}}>{result}</div>
         </> : current && <>
+          <label style={layout}>{tr("分配模式")}<select className="form-input" value={current.mode} disabled={busy} onChange={e=>set_draft({...current,mode:e.target.value as Policy["mode"],capacity:current.capacity>0?current.capacity:1})}>{Object.entries(MODES).map(([mode,label])=><option key={mode} value={mode}>{tr(label)}</option>)}</select></label>
+          <small>{tr(current.mode==="round_robin"?"绑定数量不限，保留手动绑定":"选择自动轮询可不限量共享代理")}</small>
           {(Object.keys(FLAGS) as (keyof typeof FLAGS)[]).map(k=><label key={k} style={layout}>{tr(FLAGS[k])}<input style={{marginLeft:"auto"}} type="checkbox" checked={current[k]} disabled={busy} onChange={e=>set_draft({...current,[k]:e.target.checked})}/></label>)}
-          {LIMIT_KEYS.map(k=><label key={k} style={layout}>{tr(LIMITS[k])}<input className="form-input" style={{marginLeft:"auto",width:110}} type="number" required min={k==="interval"?10:1} max={k==="interval"?86400:undefined} disabled={busy} value={Number.isNaN(current[k])?"":current[k]} onChange={e=>set_draft({...current,[k]:e.target.valueAsNumber})}/></label>)}
+          {LIMIT_KEYS.filter(k=>k!=="capacity"||current.mode==="shared").map(k=><label key={k} style={layout}>{tr(LIMITS[k])}<input className="form-input" style={{marginLeft:"auto",width:110}} type="number" required min={k==="interval"?10:1} max={k==="interval"?86400:undefined} disabled={busy} value={Number.isNaN(current[k])?"":current[k]} onChange={e=>set_draft({...current,[k]:e.target.valueAsNumber})}/></label>)}
         </>}
         <div style={{...layout,justifyContent:"flex-end"}}><button type="button" className="btn" disabled={busy} onClick={()=>modal.current?.close()}>{tr("取消")}</button>
           {panel==="批量导入" && <button className="btn" type="button" disabled={busy||!input.trim()} onClick={()=>batch(true)}>{tr("预览")}</button>}

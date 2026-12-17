@@ -64,11 +64,18 @@ func (s *Server) proxyPool(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		switch action {
 		case "check":
-		case "assign":
-			s.assign_proxies()
+		case "assign", "rebalance":
+			if !policy.Enabled {
+				writeOpenAIError(w, 400, "invalid_request_error", "请先开启自动分配")
+				return
+			}
+			if err := s.schedule_proxies(action == "rebalance"); err != nil {
+				writeOpenAIError(w, 500, "storage_error", "代理绑定保存失败")
+				return
+			}
 		case "policy":
 			if decoder.Decode(&policy) != nil || !policy.valid() {
-				writeOpenAIError(w, 400, "invalid_request_error", "请检查代理策略参数，检测间隔为10至86400秒")
+				writeOpenAIError(w, 400, "invalid_request_error", "请检查分配模式与策略参数，检测间隔为10至86400秒")
 				return
 			}
 			changed = true

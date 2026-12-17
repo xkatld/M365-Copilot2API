@@ -134,6 +134,7 @@ func (s *Server) confirmRateLimitNotice(ctx context.Context, acc auth.AccountTok
 
 type Server struct {
 	proxy_mu             sync.Mutex
+	proxy_cursor         int
 	probe_mu             sync.Mutex
 	proxy_wake           chan struct{}
 	mu                   sync.Mutex
