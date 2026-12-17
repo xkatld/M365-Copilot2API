@@ -34,6 +34,7 @@ type AccountToken struct {
 	OID               string    `json:"oid,omitempty"`
 	TID               string    `json:"tid,omitempty"`
 	ClientID          string    `json:"clientId,omitempty"`
+	AutoProxy         bool      `json:"autoProxy,omitempty"`
 	BoundProxy        string    `json:"boundProxy,omitempty"`
 }
 
@@ -42,11 +43,12 @@ type Cache struct {
 }
 
 type Store struct {
-	mu       sync.Mutex
-	path     string
-	data     Cache
-	nextIdx  int
-	inflight map[string]*inflightRefresh
+	proxy_events chan struct{}
+	mu           sync.Mutex
+	path         string
+	data         Cache
+	nextIdx      int
+	inflight     map[string]*inflightRefresh
 }
 
 type inflightRefresh struct {
@@ -286,7 +288,46 @@ func OpenStore(path string) (*Store, error) {
 
 func (s *Store) Path() string { return s.path }
 
+func (s *Store) ProxyEvents() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxy_events == nil {
+		s.proxy_events = make(chan struct{}, 1)
+	}
+	return s.proxy_events
+}
+
+func (s *Store) AssignProxies(updates map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data.Accounts
+	next := append([]AccountToken(nil), old...)
+	changed := false
+	for i, acc := range old {
+		raw, ok := updates[acc.ID]
+		if !ok || acc.BoundProxy == raw || (acc.BoundProxy != "" && !acc.AutoProxy) {
+			continue
+		}
+		next[i].BoundProxy = raw
+		next[i].AutoProxy = true
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	s.data.Accounts = next
+	if err := s.saveLocked(); err != nil {
+		s.data.Accounts = old
+		return err
+	}
+	return nil
+}
+
 func (s *Store) saveLocked() error {
+	select {
+	case s.proxy_events <- struct{}{}:
+	default:
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		if filepath.Dir(s.path) != "/" && filepath.Dir(s.path) != "." {
 		}
@@ -459,6 +500,7 @@ func (s *Store) Upsert(tok TokenSet) (AccountToken, error) {
 			}
 			if acc.BoundProxy == "" {
 				acc.BoundProxy = existing.BoundProxy
+				acc.AutoProxy = existing.AutoProxy
 			}
 			s.data.Accounts[i] = acc
 			found = true
@@ -489,6 +531,7 @@ func (s *Store) SetBoundProxy(id, proxyURL string) error {
 	defer s.mu.Unlock()
 	for i := range s.data.Accounts {
 		if s.data.Accounts[i].ID == id {
+			s.data.Accounts[i].AutoProxy = false
 			s.data.Accounts[i].BoundProxy = proxyURL
 			s.data.Accounts[i].UpdatedAt = time.Now()
 			return s.saveLocked()

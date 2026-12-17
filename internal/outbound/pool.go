@@ -16,6 +16,7 @@ type poolEntry struct {
 	raw       string
 	clients   *Clients
 	failures  int
+	probe_failures int
 	cooldown  time.Time
 	lastCheck time.Time
 	latency   time.Duration
@@ -106,6 +107,10 @@ func proxyBaseDuration(err error) time.Duration {
 func (p *Pool) mark(raw string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.mark_locked(raw, err)
+}
+
+func (p *Pool) mark_locked(raw string, err error) {
 	for _, e := range p.entries {
 		if e.raw == raw {
 			if err == nil {
@@ -193,7 +198,16 @@ func (p *Pool) List() []map[string]any {
 	defer p.mu.Unlock()
 	out := make([]map[string]any, 0, len(p.entries))
 	for _, e := range p.entries {
-		out = append(out, map[string]any{"url": e.raw, "failures": e.failures, "cooldownUntil": e.cooldown, "lastCheck": e.lastCheck, "latencyMs": e.latency.Milliseconds(), "lastError": e.lastError, "health": e.health})
+		checked_at := ""
+		if !e.lastCheck.IsZero() {
+			checked_at = e.lastCheck.Format(time.RFC3339)
+		}
+		out = append(out, map[string]any{
+			"url": e.raw, "cooldownUntil": e.cooldown, "lastCheck": e.lastCheck,
+			"lastError": e.lastError, "health": e.health, "checkedAt": checked_at,
+			"healthy": !e.lastCheck.IsZero() && e.probe_failures == 0,
+			"failures": e.probe_failures, "latencyMs": e.latency.Milliseconds(),
+		})
 	}
 	return out
 }

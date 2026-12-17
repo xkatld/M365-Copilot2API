@@ -52,6 +52,7 @@ type runtimeSettings struct {
 	TokenCachePath                    string         `json:"tokenCachePath"`
 	SessionCachePath                  string         `json:"sessionCachePath"`
 	OutboundProxy                     string         `json:"outboundProxy"`
+	ProxyPolicy                       *proxy_policy  `json:"proxyPolicy,omitempty"`
 	ProxyPool                         []string       `json:"proxyPool,omitempty"`
 	ClientID                          string         `json:"clientId"`
 	Authority                         string         `json:"authority"`
@@ -147,6 +148,9 @@ func firstNonEmptySetting(values ...string) string {
 }
 
 func validateSettings(v runtimeSettings) error {
+	if v.ProxyPolicy != nil && !v.ProxyPolicy.valid() {
+		return err_proxy_policy
+	}
 	if v.MaxToolCallsPerTurn < 1 || v.MaxToolCallsPerTurn > 64 {
 		return fmt.Errorf("每轮工具调用数必须为 1-64")
 	}
@@ -249,6 +253,8 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		// 前端可能只修改一个字段（如监听地址），其余字段以零值提交。
 		// 逐字段合并到当前设置再校验，避免"改一个字段弄丢其他配置"。
+		s.proxy_mu.Lock()
+		defer s.proxy_mu.Unlock()
 		cur := s.settings.get()
 		base, _ := json.Marshal(cur)
 		var merged map[string]any
@@ -282,6 +288,7 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, 400, "invalid_request_error", e.Error())
 			return
 		}
+		s.wake_proxy_loop()
 		autoStartApplied := false
 		var autoStartErr string
 		if hasAutoStart && autoStartSupported() {

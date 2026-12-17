@@ -108,7 +108,7 @@ func (c *accountConcurrency) Limit() int {
 }
 
 func (s *Server) accountAvailable(accountID string) bool {
-	if s.tokens != nil && !s.tokens.ScheduleEnabled(accountID) {
+	if s.tokens != nil && (!s.tokens.ScheduleEnabled(accountID) || s.proxy_waiting(accountID)) {
 		return false
 	}
 	return s.accountPool.Available(accountID) && s.accountConcurrency.Available(accountID)
@@ -119,7 +119,7 @@ func (s *Server) accountAvailable(accountID string) bool {
 // sticky conversation, so this is the predicate to use when deciding whether a
 // sticky binding is worth keeping.
 func (s *Server) accountUsable(accountID string) bool {
-	if s.tokens != nil && !s.tokens.ScheduleEnabled(accountID) {
+	if s.tokens != nil && (!s.tokens.ScheduleEnabled(accountID) || s.proxy_waiting(accountID)) {
 		return false
 	}
 	return s.accountPool.Available(accountID)
@@ -128,6 +128,9 @@ func (s *Server) accountUsable(accountID string) bool {
 func (s *Server) accountClient(accountID string) *chathub.Client {
 	if acc, ok := s.tokens.Get(accountID); ok && acc.BoundProxy != "" {
 		return s.clientForProxy(acc.BoundProxy)
+	}
+	if s.proxy_required() {
+		return nil
 	}
 	return s.chat
 }
@@ -141,7 +144,11 @@ func (s *Server) chatWithAccount(ctx context.Context, accountID string, account 
 	if s.accountPool != nil {
 		s.accountPool.MarkCall(accountID)
 	}
-	result, err := s.accountClient(accountID).Chat(ctx, account, request)
+	client := s.accountClient(accountID)
+	if client == nil {
+		return chathub.Result{}, proxy_wait_error()
+	}
+	result, err := client.Chat(ctx, account, request)
 	s.markAccountResult(accountID, err)
 	return result, err
 }
@@ -155,7 +162,11 @@ func (s *Server) chatWithAccountEvents(ctx context.Context, accountID string, ac
 	if s.accountPool != nil {
 		s.accountPool.MarkCall(accountID)
 	}
-	result, err := s.accountClient(accountID).ChatWithEvents(ctx, account, request, onEvent)
+	client := s.accountClient(accountID)
+	if client == nil {
+		return chathub.Result{}, proxy_wait_error()
+	}
+	result, err := client.ChatWithEvents(ctx, account, request, onEvent)
 	s.markAccountResult(accountID, err)
 	return result, err
 }
@@ -169,7 +180,11 @@ func (s *Server) chatWithAccountReasoning(ctx context.Context, accountID string,
 	if s.accountPool != nil {
 		s.accountPool.MarkCall(accountID)
 	}
-	result, err := s.accountClient(accountID).ChatWithReasoning(ctx, account, request, onDelta, onReasoning)
+	client := s.accountClient(accountID)
+	if client == nil {
+		return chathub.Result{}, proxy_wait_error()
+	}
+	result, err := client.ChatWithReasoning(ctx, account, request, onDelta, onReasoning)
 	s.markAccountResult(accountID, err)
 	return result, err
 }

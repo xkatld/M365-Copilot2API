@@ -79,8 +79,27 @@ func ConfigurePool(raw []string) error {
 		return e
 	}
 	clientsMu.Lock()
-	proxyPool = p
-	clientsMu.Unlock()
+	defer clientsMu.Unlock()
+	if proxyPool == nil {
+		proxyPool = p
+		return nil
+	}
+	current := proxyPool
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	previous := make(map[string]*poolEntry, len(current.entries))
+	for _, entry := range current.entries {
+		previous[entry.raw] = entry
+	}
+	for i, entry := range p.entries {
+		if old := previous[entry.raw]; old != nil {
+			p.entries[i] = old
+		}
+	}
+	current.entries = p.entries
+	if current.next >= len(current.entries) {
+		current.next = 0
+	}
 	return nil
 }
 

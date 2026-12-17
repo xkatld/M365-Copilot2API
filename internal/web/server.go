@@ -133,6 +133,9 @@ func (s *Server) confirmRateLimitNotice(ctx context.Context, acc auth.AccountTok
 }
 
 type Server struct {
+	proxy_mu             sync.Mutex
+	probe_mu             sync.Mutex
+	proxy_wake           chan struct{}
 	mu                   sync.Mutex
 	tokens               *auth.Store
 	accountPool          *accountHealth
@@ -177,8 +180,8 @@ func (s *Server) clientForProxy(proxyURL string) *chathub.Client {
 	}
 	clients, err := outbound.New(proxyURL)
 	if err != nil {
-		log.Printf("[bound-proxy] invalid proxy %q: %v", proxyURL, err)
-		return s.chat
+		log.Print("绑定代理不可用")
+		return nil
 	}
 	c := &chathub.Client{
 		HTTPHeader: make(http.Header),
@@ -295,6 +298,9 @@ func (s *Server) PreheatPool() {
 		}
 		for i := 0; i < 2; i++ {
 			go func(a auth.AccountToken, cl *chathub.Client) {
+				if cl == nil {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				reqID := uuid.NewString()
@@ -395,6 +401,9 @@ func (s *Server) keepPoolWarm() {
 		budget -= need
 		for i := 0; i < need; i++ {
 			go func(a auth.AccountToken, cl *chathub.Client) {
+				if cl == nil {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				wsURL, err := chathub.BuildWSURL(chathub.Account{AccessToken: a.AccessToken, OID: a.OID, TID: a.TID}, uuid.NewString(), uuid.NewString(), uuid.NewString(), cfg.LicenseType, cfg.Scenario)
@@ -474,6 +483,7 @@ func (s *Server) poolRefillNeed(acc auth.AccountToken) int {
 // first request of a session does not pay a fresh dial. It stops when ctx is
 // cancelled during shutdown.
 func (s *Server) StartPoolKeeper(ctx context.Context) {
+	s.start_proxy_loop(ctx)
 	go func() {
 		t := time.NewTicker(90 * time.Second)
 		defer t.Stop()
@@ -1089,6 +1099,8 @@ func (s *Server) bindProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.proxy_mu.Lock()
+	defer s.proxy_mu.Unlock()
 	if err := s.tokens.SetBoundProxy(body.ID, body.ProxyURL); err != nil {
 		writeOpenAIError(w, http.StatusNotFound, "not_found", err.Error())
 		return
@@ -1357,10 +1369,17 @@ func (s *Server) resolveAccountUntil(ctx context.Context, accountID string, dead
 			return auth.AccountToken{}, fmt.Errorf("no accounts; login first")
 		}
 		enabled := 0
+		waiting := 0
 		for _, a := range accounts {
 			if s.tokens.ScheduleEnabled(a.ID) {
+				if s.proxy_waiting(a.ID) {
+					waiting++
+				}
 				enabled++
 			}
+		}
+		if enabled > 0 && waiting == enabled {
+			return auth.AccountToken{}, proxy_wait_error()
 		}
 		if enabled == 0 {
 			return auth.AccountToken{}, fmt.Errorf("no accounts enabled for scheduling")
@@ -1420,6 +1439,9 @@ func (s *Server) resolveAccountUntil(ctx context.Context, accountID string, dead
 			return auth.AccountToken{}, &UpstreamHTTPError{Status: 503, ErrorCode: "transport_error", RetryAfter: retry, Body: "all accounts cooling down after transport errors (last: " + string(cat) + ")"}
 		}
 		return auth.AccountToken{}, &UpstreamHTTPError{Status: 429, RetryAfter: retry, Body: "all accounts are cooling down; try again later"}
+	}
+	if s.proxy_waiting(accountID) {
+		return auth.AccountToken{}, proxy_wait_error()
 	}
 	result, err := s.tokens.EnsureValid(accountID)
 	if err == nil {

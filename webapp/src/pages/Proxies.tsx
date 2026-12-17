@@ -1,155 +1,197 @@
-import { useCallback, useEffect, useState } from "react";
+import { proxy_text as tr } from "../i18n";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { t } from "../i18n";
 
+const POOL = "/api/admin/proxy-pool";
+const FLAGS = { enabled: "启用代理池", replace: "故障替换", recover: "自动恢复" };
+const LIMITS = { capacity: "单代理容量", interval: "检测间隔 秒", threshold: "失败阈值" };
+const LIMIT_KEYS = Object.keys(LIMITS) as (keyof typeof LIMITS)[];
+type Policy = Record<keyof typeof FLAGS, boolean> & Record<keyof typeof LIMITS, number>;
 type Proxy = {
+  id: string;
   url: string;
+  healthy: boolean;
   failures: number;
-  cooldownUntil: string;
-  lastCheck: string;
   latencyMs: number;
-  lastError: string;
-  health: "" | "reachable" | "unreachable" | "upstream_error" | "cooldown";
+  checkedAt: string;
+  accounts: string[];
 };
-
 type Push = (m: string, k?: "success" | "error" | "info") => void;
 
-function healthInfo(p: Proxy): { cls: string; label: string } {
-  const inCooldown = p.cooldownUntil && new Date(p.cooldownUntil).getTime() > Date.now();
-  if (inCooldown) return { cls: "cooldown", label: "Cooling down" };
-  switch (p.health) {
-    case "reachable": return { cls: "online", label: "Healthy" };
-    case "unreachable": return { cls: "offline", label: "Unreachable" };
-    case "upstream_error": return { cls: "warn", label: "Upstream error" };
-    default: return { cls: "offline", label: "Not checked" };
-  }
+function endpoint(raw: string) {
+  try {
+    const url = new URL(raw);
+    if (url.host && ["http:", "https:", "socks5:"].includes(url.protocol)) return `${url.protocol}//${url.host}`;
+  } catch {}
+  return "地址已隐藏";
+}
+
+function failure_reason(message: string) {
+  if (/scheme|protocol|协议/i.test(message)) return "协议错误";
+  if (/port|端口/i.test(message)) return "端口错误";
+  if (/host|主机/i.test(message)) return "主机错误";
+  return "导入失败，请检查地址";
 }
 
 export function ProxiesPage({ push }: { push: Push }) {
-  const [proxies, setProxies] = useState<Proxy[]>([]);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [rows, set_rows] = useState<Proxy[]>([]);
+  const [waiting, set_waiting] = useState(0);
+  const [policy, set_policy] = useState<Policy | null>(null);
+  const [draft, set_draft] = useState<Policy | null>(null);
+  const [input, set_input] = useState("");
+  const [result, set_result] = useState("");
+  const [busy, set_busy] = useState(false);
+  const [stale, set_stale] = useState(false);
+  const version = useRef(0);
+  const fetching = useRef(false);
+  const current = draft ?? policy;
 
   const load = useCallback(async () => {
+    if (fetching.current) return;
+    fetching.current = true;
+    const id = ++version.current;
     try {
-      const d = await api("/api/admin/proxy-pool");
-      setProxies(d.proxies ?? []);
-    } catch (e: any) {
-      push(String(e?.message ?? e), "error");
+      const data = await api(POOL);
+      if (id !== version.current) return;
+      set_rows(data.proxies ?? []);
+      set_waiting(Array.isArray(data.waiting) ? data.waiting.length : Number(data.waiting) || 0);
+      set_policy(data.policy);
+      set_stale(false);
+    } catch {
+      if (id === version.current) set_stale(true);
     } finally {
-      setLoading(false);
+      if (id === version.current) fetching.current = false;
     }
-  }, [push]);
+  }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(() => { if (!document.hidden) load(); }, 15000);
+    return () => {
+      window.clearInterval(timer);
+      version.current++;
+      fetching.current = false;
+    };
+  }, [load]);
 
-  const add = async () => {
-    if (!input.trim()) {
-      push(t("Enter at least one proxy URL"), "error");
-      return;
-    }
-    setBusy(true);
+  async function run(action: () => Promise<void>) {
+    set_busy(true);
     try {
-      const d = await api("/api/admin/proxy-pool", { method: "POST", body: JSON.stringify({ urls: input.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) }) });
-      push(`${t("Added")}: ${d.added ?? 0}`, "success");
-      setInput("");
-      setProxies(d.proxies ?? []);
-    } catch (e: any) {
-      push(String(e?.message ?? e), "error");
+      await action();
+      fetching.current = false;
+      await load();
+    } catch {
+      push(tr("操作失败，请重试"), "error");
     } finally {
-      setBusy(false);
+      set_busy(false);
     }
-  };
+  }
 
-  const checkAll = async () => {
-    setBusy(true);
+  async function read_file(file: File) {
+    set_busy(true);
     try {
-      const d = await api("/api/admin/proxy-pool?action=check", { method: "PUT" });
-      setProxies(d.proxies ?? []);
-      push(t("Connectivity checked"), "success");
-    } catch (e: any) {
-      push(String(e?.message ?? e), "error");
+      const text = await file.text();
+      if (!text.trim()) return push(tr("文件为空"), "error");
+      set_result("");
+      set_input(old => old + (old && !old.endsWith("\n") ? "\n" : "") + text);
+    } catch {
+      push(tr("读取文件失败"), "error");
     } finally {
-      setBusy(false);
+      set_busy(false);
     }
-  };
+  }
 
-  const remove = async (url: string) => {
-    if (!confirm(`${t("Delete")} ${url}?`)) return;
-    try {
-      const d = await api(`/api/admin/proxy-pool?url=${encodeURIComponent(url)}`, { method: "DELETE" });
-      setProxies(d.proxies ?? []);
-      push(t("Deleted"), "success");
-    } catch (e: any) {
-      push(String(e?.message ?? e), "error");
-    }
-  };
-
-  return (
-    <div>
-      <div className="card">
-        <div className="card-head">{t("Add proxies")}</div>
-        <div className="card-body">
-          <textarea
-            className="form-input"
-            style={{ minHeight: 96, fontFamily: "ui-monospace, monospace", fontSize: 12, resize: "vertical" }}
-            placeholder={"http://user:pass@host:port\nsocks5://host:port"}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-          />
-          <div className="form-hint">{t("One proxy per line. http/https/socks5 supported.")}</div>
-          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-            <button className="btn primary" disabled={busy} onClick={add}>{busy ? "…" : t("Add")}</button>
-            <button className="btn" disabled={busy} onClick={checkAll}>{t("Test connectivity")}</button>
-          </div>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-head">
-          <span>{t("Proxy Pool")}</span>
-          <span style={{ display: "inline-flex", gap: 8 }}>
-            <span style={{ fontSize: 12, color: "var(--muted)", alignSelf: "center" }}>{proxies.length} {t("total")}</span>
-            <button className="btn btn-sm" disabled={busy} onClick={checkAll}>{t("Check all")}</button>
-          </span>
-        </div>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>{t("URL")}</th><th>{t("Status")}</th><th>{t("Latency")}</th><th>{t("Failures")}</th><th>{t("Cooldown until")}</th><th>{t("Actions")}</th></tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr><td colSpan={6} className="empty">{t("Loading")}</td></tr>
-              ) : proxies.length === 0 ? (
-                <tr><td colSpan={6} className="empty">{t("No data")}</td></tr>
-              ) : (
-                proxies.map((p) => {
-                  const h = healthInfo(p);
-                  return (
-                    <tr key={p.url}>
-                      <td style={{ overflowWrap: "anywhere", whiteSpace: "normal", maxWidth: 260 }}>{p.url}</td>
-                      <td>
-                        <span className={`status ${h.cls}`}><span className="dot" />{t(h.label)}</span>
-                        {p.lastError ? <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>{p.lastError}</div> : null}
-                      </td>
-                      <td>{p.latencyMs ? `${p.latencyMs} ms` : "-"}</td>
-                      <td>{p.failures ?? 0}</td>
-                      <td style={{ color: "var(--muted)", fontSize: 12 }}>
-                        {p.cooldownUntil && new Date(p.cooldownUntil).getTime() > Date.now() ? new Date(p.cooldownUntil).toLocaleString() : "-"}
-                      </td>
-                      <td>
-                        <button className="btn btn-sm danger" onClick={() => remove(p.url)}>{t("Delete")}</button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+  const [query, set_query] = useState("");
+  const [protocol, set_protocol] = useState("");
+  const [status, set_status] = useState("");
+  const [page, set_page] = useState(1);
+  const [checking, set_checking] = useState(false);
+  const [panel, set_panel] = useState("");
+  const [file_mode, set_file_mode] = useState(false);
+  const modal = useRef<HTMLDialogElement>(null);
+  const colors: Record<string,string> = {健康:"#15803d",空闲:"#2563eb",检测中:"#9333ea",未检测:"#64748b",暂时异常:"#c25d06",已失效:"#dc2626"};
+  const layout = {display:"flex", alignItems:"center", flexWrap:"wrap" as const, gap:10};
+  function state(p: Proxy) {
+    if (checking) return "检测中";
+    if (!p.checkedAt) return "未检测";
+    if (p.healthy) return p.accounts.length ? "健康" : "空闲";
+    return p.failures >= (policy?.threshold ?? 3) ? "已失效" : "暂时异常";
+  }
+  function open_panel(name: string) {
+    set_panel(name);
+    set_draft(policy);
+    modal.current?.showModal();
+  }
+  function batch(preview: boolean) {
+    run(async () => {
+      const data = await api(POOL + (preview ? "?action=preview" : ""), {method:preview ? "PUT" : "POST", body:JSON.stringify({urls:[input]})});
+      const lines = (data.errors ?? []).map((e: {line:number;message:string}) => `${tr("行")} ${e.line}: ${tr(failure_reason(e.message))}`);
+      set_result([`${tr(preview ? "可导入" : "新增")} ${data.added} · ${tr("重复")} ${data.duplicates} · ${tr("失败")} ${data.failed}`, ...lines].join("\n"));
+      if (!preview && !data.failed) set_input("");
+    });
+  }
+  function act(action: string) {
+    set_checking(action === "check");
+    run(async () => {
+      await api(`${POOL}?action=${action}`, {method:"PUT",body:action === "policy" ? JSON.stringify(draft) : undefined});
+      if (action === "policy") modal.current?.close();
+      push(tr(action === "check" ? "检测完成" : action === "assign" ? "已执行分配" : "策略已保存"), "success");
+    }).finally(() => set_checking(false));
+  }
+  const filtered = rows.filter(p => endpoint(p.url).toLowerCase().includes(query.toLowerCase().trim()) && (!protocol || endpoint(p.url).startsWith(protocol+":")) && (!status || state(p) === status));
+  const pages = Math.max(1,Math.ceil(filtered.length / 20));
+  const shown = Math.min(page,pages);
+  const stats = {代理总数:rows.length,健康代理:rows.filter(p=>p.healthy).length,异常代理:rows.filter(p=>p.checkedAt&&!p.healthy).length,空闲代理:rows.filter(p=>p.healthy&&!p.accounts.length).length};
+  return <div style={{display:"grid",gap:14,gridTemplateColumns:"minmax(0,1fr)"}}>
+    <div style={layout}><strong style={{marginRight:"auto"}}>{tr("代理池管理")}</strong>
+      <button className="btn primary" disabled={busy} onClick={()=>open_panel("批量导入")}>{tr("批量导入")}</button>
+      <button className="btn" disabled={busy||!policy} onClick={()=>open_panel("调度策略")}>{tr("调度策略")}</button>
     </div>
-  );
+    <div style={{display:"grid",gap:12,gridTemplateColumns:"repeat(auto-fit,minmax(min(135px,100%),1fr))"}}>
+      {Object.entries(stats).map(([key,value],i)=><div key={key} className="card"><div className="card-body">{tr(key)}<strong style={{display:"block",fontSize:26,color:["inherit",colors.健康,colors.暂时异常,colors.空闲][i]}}>{policy?value:"—"}</strong></div></div>)}
+    </div>
+    <div className="card"><div className="card-body" style={layout}>
+      {policy && <>{tr("自动分配")} {tr(policy.enabled?"开启":"关闭")} · {tr("故障替换")} {tr(policy.replace?"开启":"关闭")} · {tr("绑定账号")} {rows.reduce((n,p)=>n+p.accounts.length,0)} · {tr("等待分配")} {waiting}</>}
+      <span role="status">{tr(stale?"刷新失败":checking?"检测中":policy?"每15秒刷新":"加载中")}</span>
+    </div></div>
+    <div className="card" style={{minWidth:0}}>
+      <div className="card-body" style={layout}>
+        <input type="search" className="form-input" style={{flex:"1 1 160px"}} placeholder={tr("搜索代理地址")} aria-label={tr("搜索代理地址")} value={query} onChange={e=>{set_query(e.target.value);set_page(1)}}/>
+        <select className="form-input" style={{width:"auto"}} aria-label={tr("状态")} value={status} onChange={e=>{set_status(e.target.value);set_page(1)}}><option value="">{tr("全部状态")}</option>{Object.keys(colors).map(k=><option key={k} value={k}>{tr(k)}</option>)}</select>
+        <select className="form-input" style={{width:"auto"}} aria-label={tr("协议")} value={protocol} onChange={e=>{set_protocol(e.target.value);set_page(1)}}><option value="">{tr("全部协议")}</option>{["http","https","socks5"].map(k=><option key={k} value={k}>{k.toUpperCase()}</option>)}</select>
+        <button className="btn" disabled={busy} onClick={load}>{tr("刷新")}</button>
+        <button className="btn" disabled={busy||!rows.length} onClick={()=>act("check")}>{tr(checking?"检测中":"全部检测")}</button>
+        <button className="btn primary" disabled={busy||!policy?.enabled} onClick={()=>act("assign")}>{tr("立即分配")}</button>
+      </div>
+      <div className="table-wrap" style={{overflowX:"auto"}}><table className="table"><thead><tr>{["代理地址","协议","状态","延迟","失败次数","最近检测","绑定账号","操作"].map(k=><th key={k}>{tr(k)}</th>)}</tr></thead><tbody>
+        {!filtered.length && <tr><td colSpan={8} className="empty">{tr(stale?"刷新失败":policy?"暂无匹配代理":"加载中")}</td></tr>}
+        {filtered.slice((shown-1)*20,shown*20).map(p=>{
+          const [scheme,host] = endpoint(p.url).split("://");
+          const label=state(p);
+          return <tr key={p.id}><td>{host||"—"}</td><td>{host?scheme.toUpperCase():"—"}</td><td style={{color:colors[label],whiteSpace:"nowrap"}}>● {tr(label)}</td><td>{p.healthy?`${p.latencyMs} ms`:"—"}</td><td>{p.failures}</td><td>{p.checkedAt?new Date(p.checkedAt).toLocaleString():"—"}</td>
+            <td><details><summary style={{cursor:"pointer"}}>{p.accounts.length}/{policy?.capacity}</summary>{p.accounts.map(id=><div key={id}>{id}</div>)}</details></td>
+            <td><button className="btn btn-sm danger" disabled={busy||!p.id} onClick={()=>{if(confirm(`${tr("确认删除代理")} ${host}?`)) run(async()=>{await api(`${POOL}?id=${encodeURIComponent(p.id)}`,{method:"DELETE"})})}}>{tr("删除")}</button></td></tr>;
+        })}
+      </tbody></table></div>
+      <div className="card-body" style={layout}><span style={{marginRight:"auto"}}>{tr("匹配数量")} {filtered.length} · {tr("每页20条")}</span><button className="btn" disabled={shown===1} onClick={()=>set_page(shown-1)}>{tr("上一页")}</button>{shown}/{pages}<button className="btn" disabled={shown===pages} onClick={()=>set_page(shown+1)}>{tr("下一页")}</button></div>
+    </div>
+    <dialog ref={modal} aria-label={tr(panel)} onCancel={e=>{if(busy)e.preventDefault()}} onClose={()=>{set_draft(null);set_result("");set_input("");set_file_mode(false)}} style={{width:"min(520px,94vw)",margin:"auto",border:0,borderRadius:14,padding:0,color:"inherit",maxHeight:"90vh"}}>
+      <div className="card"><div className="card-head">{tr(panel)}</div>
+      <form className="card-body" style={{display:"grid",gap:14}} onSubmit={e=>{e.preventDefault();if(!busy) panel==="批量导入"?batch(false):act("policy")}}>
+        {panel==="批量导入" ? <>
+          <div style={layout}>{[false,true].map(f=><button type="button" key={String(f)} className={file_mode===f?"btn primary":"btn"} onClick={()=>set_file_mode(f)}>{tr(f?"文件导入":"文本粘贴")}</button>)}</div>
+          {file_mode && <label className="btn">{tr("选择文本文件")}<input hidden type="file" accept=".txt,text/plain" disabled={busy} onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)read_file(f)}}/></label>}
+          <textarea className="form-input" rows={7} disabled={busy} value={input} autoComplete="off" spellCheck={false} placeholder={tr("每行一个代理地址")} onChange={e=>{set_input(e.target.value);set_result("")}}/>
+          <details><summary>{tr("支持格式")}</summary><code>host:port<br/>host:port:user:pass<br/>http://user:pass@host:port<br/>https://host:port<br/>socks5://host:port</code></details>
+          <div role="status" style={{whiteSpace:"pre-line",maxHeight:135,overflow:"auto"}}>{result}</div>
+        </> : current && <>
+          {(Object.keys(FLAGS) as (keyof typeof FLAGS)[]).map(k=><label key={k} style={layout}>{tr(FLAGS[k])}<input style={{marginLeft:"auto"}} type="checkbox" checked={current[k]} disabled={busy} onChange={e=>set_draft({...current,[k]:e.target.checked})}/></label>)}
+          {LIMIT_KEYS.map(k=><label key={k} style={layout}>{tr(LIMITS[k])}<input className="form-input" style={{marginLeft:"auto",width:110}} type="number" required min={k==="interval"?10:1} max={k==="interval"?86400:undefined} disabled={busy} value={Number.isNaN(current[k])?"":current[k]} onChange={e=>set_draft({...current,[k]:e.target.valueAsNumber})}/></label>)}
+        </>}
+        <div style={{...layout,justifyContent:"flex-end"}}><button type="button" className="btn" disabled={busy} onClick={()=>modal.current?.close()}>{tr("取消")}</button>
+          {panel==="批量导入" && <button className="btn" type="button" disabled={busy||!input.trim()} onClick={()=>batch(true)}>{tr("预览")}</button>}
+          <button className="btn primary" disabled={busy||(panel==="批量导入"&&!input.trim())}>{tr(panel==="批量导入"?"确认导入":"保存策略")}</button></div>
+      </form></div>
+    </dialog>
+  </div>;
 }

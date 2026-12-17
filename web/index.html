@@ -583,28 +583,25 @@ if (response.output_text) {
       </section>
 
       <!-- Proxies -->
-      <section id="page-proxies" style="display:none">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-          <div><h2 style="font-size:18px;font-weight:700">Proxy pool</h2><p style="font-size:12px;color:var(--muted);margin-top:2px">Configure outbound proxies with http / https / socks5 and automatic failover</p></div>
-          <button class="btn" onclick="proxyCheckAll()"><i data-lucide="activity" style="width:14px;height:14px"></i> Check all</button>
-        </div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="card-head"><span class="card-title">Add proxy</span></div>
-          <div class="card-body">
-            <label class="form-label">Proxy URLs (one per line; bulk paste supported)</label>
-            <textarea class="form-input" id="proxyInput" rows="4" placeholder="http://user:pass@host:port&#10;socks5://127.0.0.1:1080&#10;https://proxy.example.com:443"></textarea>
-            <div style="margin-top:12px;display:flex;gap:8px">
-              <button class="btn primary" onclick="proxyAdd()"><i data-lucide="plus" style="width:14px;height:14px"></i> Add</button>
-              <button class="btn" onclick="proxyTest()">Test connectivity</button>
-            </div>
-            <p class="form-hint" style="margin-top:8px">Supported formats: <code>http://</code>, <code>https://</code>, and <code>socks5://</code>; usernames and passwords are supported</p>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-head"><span class="card-title">Proxy list</span></div>
-          <div class="table-wrap"><table class="table"><thead><tr><th>URL</th><th>Status</th><th>Latency</th><th>Failures</th><th>Cooldown until</th><th>Actions</th></tr></thead><tbody id="proxyRows"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody></table></div>
-        </div>
-      </section>
+      <section id="page-proxies" style="display:none"><style>
+#page-proxies .pool_bar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}
+#page-proxies .pool_bar .form-input{width:auto;max-width:100%}
+#page-proxies dialog{margin:auto;border:0;border-radius:14px;width:min(94vw,510px);max-height:90vh;color:inherit;padding:0}
+#page-proxies dialog::backdrop{background:#10182770}
+#proxy_policy label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#proxy_policy input[type=number]{width:110px}
+#proxy_metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:12px}
+</style>
+<div class="pool_bar"><h2 style="margin-right:auto" data-px="Proxy Pool"></h2><button class="btn primary" onclick="$('pool_import').showModal()" data-px="Bulk import"></button><button class="btn" onclick="reset_proxy_policy();$('pool_settings').showModal()" data-px="Scheduling"></button></div>
+<div id="proxy_metrics"></div>
+<div class="pool_bar"><strong id="proxy_summary"></strong><span role="status" id="proxy_refresh"></span></div>
+<div class="card"><div class="card-body"><div class="pool_bar">
+<input class="form-input" style="flex:1 1 145px" id="pool_search" type="search" oninput="pool_render(1)"><select class="form-input" id="pool_state" onchange="pool_render(1)"></select><select id="pool_protocol" class="form-input" onchange="pool_render(1)"><option value="" data-px="All protocols"></option><option>HTTP</option><option>HTTPS</option><option>SOCKS5</option></select>
+<button class="btn" onclick="loadProxies()" data-px="Refresh"></button><button class="btn" onclick="proxyCheckAll()" data-px="Check all"></button><button id="pool_assign" class="btn primary" onclick="pool_action(async()=>{await api(PROXY_POOL+'?action=assign',{method:'PUT'});showNotice(T('Assignment finished'),'success')})" data-px="Assign now"></button></div>
+<div class="table-wrap" style="overflow-x:auto"><table class="table"><thead><tr id="pool_header"></tr></thead><tbody id="proxyRows"></tbody></table></div>
+<div class="pool_bar"><span style="margin-right:auto" id="pool_count"></span><button id="pool_prev" class="btn" onclick="pool_render(pool_page-1)" data-px="Previous"></button><span id="pool_page_no"></span><button id="pool_next" class="btn" onclick="pool_render(pool_page+1)" data-px="Next"></button></div></div></div>
+<dialog id="pool_import"><div class="card-body"><h3 data-px="Bulk import"></h3><div class="pool_bar"><button class="btn" onclick="$('pool_file').hidden=true;$('proxyInput').focus()" data-px="Paste text"></button><button class="btn" onclick="$('pool_file').hidden=false;$('pool_file').click()" data-px="Import file"></button></div><input hidden id="pool_file" type="file" accept=".txt,text/plain" onchange="read_proxy_file(this)"><textarea id="proxyInput" rows="7" class="form-input" spellcheck="false" autocomplete="off" oninput="$('proxy_result').textContent=''" ></textarea><details><summary data-px="Supported formats"></summary><code>host:port<br>host:port:user:pass<br>http://user:pass@host:port<br>https://host:port<br>socks5://host:port</code></details><div id="proxy_result" role="status" style="white-space:pre-line;max-height:140px;overflow:auto"></div><div class="pool_bar"><button class="btn" onclick="$('pool_import').close()" data-px="Cancel"></button><button class="btn" onclick="add_proxies(true)" data-px="Preview"></button><button class="btn primary" onclick="add_proxies(false)" data-px="Import"></button></div></div></dialog>
+<dialog id="pool_settings"><div class="card-body"><h3><span data-px="Scheduling"></span> <small id="proxy_dirty"></small></h3><fieldset id="proxy_policy" disabled style="display:grid;gap:14px;border:none;margin-top:16px"><label><span data-px="Auto assignment"></span><input id="pool_enabled" type="checkbox"></label><label><span data-px="Failover"></span><input id="pool_replace" type="checkbox"></label><label><span data-px="Automatic recovery"></span><input id="pool_recover" type="checkbox"></label><label><span data-px="Accounts per proxy"></span><input id="pool_capacity" class="form-input" type="number" min="1"></label><label><span data-px="Check interval in seconds"></span><input id="pool_interval" class="form-input" type="number" min="1"></label><label><span data-px="Failure threshold"></span><input id="pool_threshold" class="form-input" type="number" min="1"></label><div class="pool_bar"><button class="btn" onclick="$('pool_settings').close()" data-px="Cancel"></button><button class="btn primary" onclick="save_proxy_policy()" data-px="Save policy"></button></div></fieldset></div></dialog></section>
 
       <!-- Model Test -->
       <section id="page-modeltest" style="display:none">
@@ -952,6 +949,7 @@ function preferredLocale(){
   }catch(e){}
   return 'zh-CN';
 }
+for(const [key,value] of Object.entries({'Proxy Pool':'代理池管理','Bulk import':'批量导入',Scheduling:'调度策略','All statuses':'全部状态','All protocols':'全部协议',Refresh:'刷新','Check all':'全部检测','Assign now':'立即分配',Previous:'上一页',Next:'下一页','Paste text':'文本粘贴','Import file':'文件导入','Supported formats':'支持格式',Cancel:'取消',Preview:'预览',Import:'确认导入','Auto assignment':'自动分配',Failover:'故障替换','Automatic recovery':'自动恢复','Accounts per proxy':'单代理容量','Check interval in seconds':'检测间隔秒数','Failure threshold':'失败阈值','Save policy':'保存策略',Healthy:'健康',Idle:'空闲',Checking:'检测中','Not tested':'未检测',Unstable:'暂时异常',Failed:'已失效',Total:'总计',Unhealthy:'异常',Waiting:'等待分配',Accounts:'绑定账号',Address:'地址',Protocol:'协议',Status:'状态',Latency:'延迟',Failures:'失败次数','Last check':'最近检测',Actions:'操作',Delete:'删除',Search:'搜索代理地址',On:'开启',Off:'关闭','No matches':'暂无匹配代理','Assignment finished':'已执行分配',Ready:'可导入',Added:'新增',Duplicates:'重复',Line:'行','20 per page':'每页20条','Every 15 seconds':'每15秒刷新','Check complete':'检测完成','Policy saved':'策略已保存','One proxy per line':'每行一个代理地址'}))localeText[key]={...localeText[key],'zh-CN':value,'zh-TW':value};
 let currentLocale=preferredLocale();
 let localeObserver=null;
 function localeReverse(){const out={};Object.entries(localeText).forEach(([en,v])=>{if(v&&typeof v==='object'){Object.values(v).forEach(t=>{if(t&&!out[t])out[t]=en;});}else if(v&&!out[v]){out[v]=en;}});return out;}
@@ -1165,7 +1163,7 @@ function renderAccounts(){
     const scheduleEnabled=x.scheduleEnabled!==false;
     const searchEnabled=x.webSearchEnabled!==false;
     const flags=`<div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">${searchEnabled?'':'<span class="status warn"><i></i>No search</span>'}${x.systemPrompt?'<span class="status online"><i></i>Custom prompt</span>':''}</div>`;
-    const proxyLabel=x.boundProxy?`<span style="font-size:11px;word-break:break-all">${esc(x.boundProxy)}</span>`:'<span style="color:var(--muted);font-size:11px">—</span>';
+    const proxyLabel=x.boundProxy?`<span style="font-size:11px;word-break:break-all">${esc(proxy_endpoint(x.boundProxy))}</span>`:'<span style="color:var(--muted);font-size:11px">—</span>';
     const checked=_accountSelection.has(x.id)?' checked':'';
     return `<tr><td><input type="checkbox" data-account-select value="${esc(x.id)}"${checked} onchange="toggleAccountSelect('${x.id}',this.checked)"></td><td><div class="account-cell"><div class="avatar">${(x.displayName||x.email||'M')[0]}</div><div><b>${x.displayName||x.email}</b><div style="font-size:11px;color:var(--muted)">${x.email||''}</div>${flags}</div></div></td><td style="font-size:12px;white-space:nowrap">${calls}</td><td>${status}</td><td style="font-size:12px;color:var(--muted)">${x.updatedAt?new Date(x.updatedAt).toLocaleString():'-'}</td><td><button class="btn-sm btn${scheduleEnabled?'':' danger'}" onclick="toggleAccountSchedule('${x.id}',${!scheduleEnabled})">${scheduleEnabled?'Enabled':'Disabled'}</button></td><td>${proxyLabel} <button class="btn-sm btn" style="margin-top:2px" onclick="bindAccountProxy('${x.id}','${esc(x.boundProxy||'')}')">Bind</button></td><td><button class="btn-sm btn danger" onclick="deleteAccount('${x.id}')">Delete</button></td></tr>`;
   }).join(''):'<tr><td colspan="8" class="empty">No matching accounts</td></tr>';
@@ -1586,67 +1584,165 @@ async function cleanupAll(){
   showNotice(T('Cleanup complete'),'success');loadConversations();
 }
 
-function proxyRow(x){
-  const inCooldown=x.cooldownUntil&&new Date(x.cooldownUntil)>new Date();
-  const badge=x.health==='reachable'?'<span class="status online"><i></i>Healthy</span>':x.health==='unreachable'?'<span class="status offline"><i></i>Unreachable</span>':x.health==='upstream_error'?'<span class="status warn"><i></i>Upstream error</span>':'<span class="status">Not checked</span>';
-  return `<tr>
-    <td><code style="font-size:12px">${esc(x.url)}</code>${inCooldown?'<div style="font-size:11px;color:var(--muted)">Cooling down</div>':''}</td>
-    <td>${badge}</td>
-    <td style="font-size:12px;color:var(--muted)">${x.latencyMs>0?x.latencyMs+' ms':'-'}</td>
-    <td style="font-size:12px;color:var(--muted)">${x.failures||0}</td>
-    <td style="font-size:12px;color:var(--muted)">${x.cooldownUntil?new Date(x.cooldownUntil).toLocaleString():'-'}</td>
-    <td style="text-align:right;white-space:nowrap">
-      <button class="btn-sm btn" onclick="proxyCheckOne('${esc(x.url)}')">${T('Detect')}</button>
-      <button class="btn-sm btn danger" onclick="proxyRemove('${esc(x.url)}')">Delete</button>
-    </td>
-  </tr>`;
+const PROXY_POOL='/api/admin/proxy-pool';
+const POOL_FLAGS=['enabled','replace','recover'];
+const POOL_LIMITS=['capacity','interval','threshold'];
+let pool_policy=null,pool_dirty=false,pool_busy=false,pool_loading=false,pool_version=0;
+$('proxy_policy').oninput=()=>{
+  pool_dirty=true;
+  $('proxy_dirty').textContent='未保存';
+};
+function reset_proxy_policy(){
+  if(!pool_policy)return;
+  for(const key of POOL_FLAGS)$('pool_'+key).checked=pool_policy[key];
+  for(const key of POOL_LIMITS)$('pool_'+key).value=pool_policy[key];
+  pool_dirty=false;
+  $('proxy_dirty').textContent='';
+  $('proxy_policy').disabled=false;
+}
+function proxy_endpoint(raw){
+  try{
+    const url=new URL(raw);
+    if(url.host&&['http:','https:','socks5:'].includes(url.protocol))return url.protocol+'//'+url.host;
+  }catch{}
+  return '地址已隐藏';
+}
+let pool_rows=[],pool_page=1,pool_checking=false;
+const POOL_COLORS={Healthy:'#15803d',Idle:'#2563eb',Checking:'#9333ea','Not tested':'#64748b',Unstable:'#c25d06',Failed:'#dc2626'};
+$('pool_import').onclose=()=>{$('proxyInput').value='';$('proxy_result').textContent=''};
+$('pool_settings').onclose=reset_proxy_policy;
+for(const dialog of [$('pool_import'),$('pool_settings')])dialog.oncancel=e=>{if(pool_busy)e.preventDefault()};
+function pool_state_of(p){
+  if(pool_checking)return 'Checking';
+  if(!p.checkedAt)return 'Not tested';
+  if(p.healthy)return p.accounts.length?'Healthy':'Idle';
+  return p.failures>=pool_policy.threshold?'Failed':'Unstable';
+}
+function pool_render(page){
+  if(!pool_policy)return;
+  const query=$('pool_search').value.trim().toLowerCase(),status=$('pool_state').value,protocol=$('pool_protocol').value;
+  const rows=pool_rows.filter(p=>proxy_endpoint(p.url).toLowerCase().includes(query)&&(!status||pool_state_of(p)===status)&&(!protocol||proxy_endpoint(p.url).startsWith(protocol.toLowerCase()+':')));
+  const pages=Math.max(1,Math.ceil(rows.length/20));
+  pool_page=Math.max(1,Math.min(pages,page));
+  $('pool_count').textContent=rows.length+' · '+T('20 per page');
+  $('pool_page_no').textContent=pool_page+' / '+pages;
+  $('pool_next').disabled=pool_page===pages;
+  $('pool_prev').disabled=pool_page===1;
+  $('pool_assign').disabled=!pool_policy.enabled;
+  const table=$('proxyRows');table.replaceChildren();
+  if(!rows.length){const c=table.insertRow().insertCell();c.colSpan=8;c.textContent=T('No matches')}
+  for(const p of rows.slice(20*(pool_page-1),20*pool_page)){
+    const row=table.insertRow(),[scheme,host]=proxy_endpoint(p.url).split('://'),state=pool_state_of(p);
+    for(const v of [host||'—',host?scheme.toUpperCase():'—',T(state),p.healthy?p.latencyMs+' ms':'—',p.failures,p.checkedAt?new Date(p.checkedAt).toLocaleString():'—'])row.insertCell().textContent=v;
+    row.cells[2].style.color=POOL_COLORS[state];
+    const detail=document.createElement('details'),summary=document.createElement('summary');
+    summary.textContent=p.accounts.length+'/'+pool_policy.capacity;detail.append(summary);
+    for(const id of p.accounts){const line=document.createElement('div');line.textContent=id;detail.append(line)}
+    row.insertCell().append(detail);
+    const button=document.createElement('button');button.className='btn btn-sm danger';button.textContent=T('Delete');button.disabled=!p.id||pool_busy;
+    button.onclick=()=>{if(confirm(T('Delete')+' '+host+'?'))pool_action(()=>api(PROXY_POOL+'?id='+encodeURIComponent(p.id),{method:'DELETE'}))};
+    row.insertCell().append(button);
+  }
 }
 async function loadProxies(){
+  if(pool_loading||pool_busy)return;
+  pool_loading=true;
+  const version=++pool_version;
   try{
-    const d=await api('/api/admin/proxy-pool');
-    const p=d.proxies||[];
-    $('proxyRows').innerHTML=p.length?p.map(proxyRow).join(''):'<tr><td colspan="6" class="empty">No proxies; requests will connect directly</td></tr>';
-  }catch(e){$('proxyRows').innerHTML=`<tr><td colspan="6" class="empty">${e.message}</td></tr>`;}
+    const data=await api(PROXY_POOL);
+    if(version!==pool_version)return;
+    const rows=data.proxies??[];
+    const healthy=rows.filter(item=>item.healthy).length;
+    const bound=rows.reduce((sum,item)=>sum+(item.accounts?.length??0),0);
+    const waiting=Array.isArray(data.waiting)?data.waiting.length:Number(data.waiting)||0;
+    pool_rows=rows;pool_policy=data.policy;
+    for(const node of $('page-proxies').querySelectorAll('[data-px]'))node.textContent=T(node.dataset.px);
+    $('pool_search').placeholder=T('Search');$('proxyInput').placeholder=T('One proxy per line');
+    const selected=$('pool_state').value;
+    $('pool_state').replaceChildren(new Option(T('All statuses'),''),...Object.keys(POOL_COLORS).map(k=>new Option(T(k),k)));
+    $('pool_state').value=selected;
+    $('pool_header').replaceChildren(...['Address','Protocol','Status','Latency','Failures','Last check','Accounts','Actions'].map(k=>{const h=document.createElement('th');h.textContent=T(k);return h}));
+    $('proxy_metrics').replaceChildren(...Object.entries({Total:rows.length,Healthy:healthy,Unhealthy:rows.filter(p=>p.checkedAt&&!p.healthy).length,Idle:rows.filter(p=>p.healthy&&!p.accounts.length).length}).map(([k,v])=>{const c=document.createElement('div');c.className='card card-body';c.textContent=T(k);const n=document.createElement('strong');n.style.cssText='display:block;font-size:26px;color:'+(POOL_COLORS[k]||(k==='Unhealthy'?'#c25d06':'inherit'));n.textContent=v;c.append(n);return c}));
+    $('proxy_summary').textContent=[T('Auto assignment')+' '+T(pool_policy.enabled?'On':'Off'),T('Failover')+' '+T(pool_policy.replace?'On':'Off'),T('Accounts')+' '+bound,T('Waiting')+' '+waiting].join(' · ');
+    $('proxy_refresh').textContent=T('Every 15 seconds');
+    pool_render(pool_page);
+    if(!$('pool_settings').open)reset_proxy_policy();
+  }catch{
+    if(version===pool_version)$('proxy_refresh').textContent='刷新失败，数据可能过期';
+  }finally{
+    if(version===pool_version)pool_loading=false;
+  }
 }
-async function proxyAdd(){
-  const raw=$('proxyInput').value.trim();
-  if(!raw)return showNotice(T('Please enter a proxy address'),'error');
+setInterval(()=>{
+  if(!document.hidden&&$('page-proxies').offsetParent!==null)loadProxies();
+},15000);
+async function pool_action(action,refresh=true){
+  if(pool_busy)return;
+  pool_busy=true;
+  pool_version++;
+  pool_loading=false;
+  const controls=$('page-proxies').querySelectorAll('button,input,textarea');
+  controls.forEach(node=>node.disabled=true);
   try{
-    const d=await api('/api/admin/proxy-pool',{method:'POST',body:JSON.stringify({urls:[raw]})});
-    showNotice('Added '+d.added+' proxies','success');$('proxyInput').value='';loadProxies();
-  }catch(e){showNotice(e.message,'error');}
+    await action();
+  }catch{
+    showNotice('操作失败，请重试','error');
+    return;
+  }finally{
+    pool_busy=false;
+    controls.forEach(node=>node.disabled=false);pool_render(pool_page);
+  }
+  if(refresh)loadProxies();
 }
-async function proxyRemove(url){
-  if(!confirm(T('Are you sure you want to delete this proxy?')))return;
-  try{await api('/api/admin/proxy-pool?url='+encodeURIComponent(url),{method:'DELETE'});showNotice(T('Deleted'),'success');loadProxies();}
-  catch(e){showNotice(e.message,'error');}
+function read_proxy_file(node){
+  const file=node.files[0];
+  node.value='';
+  if(!file)return;
+  pool_action(async()=>{
+    const text=await file.text();
+    if(!text.trim())return showNotice('文件为空','error');
+    const input=$('proxyInput');
+    input.value+=(input.value&&!input.value.endsWith('\n')?'\n':'')+text;
+  },false);
 }
-async function proxyCheckOne(url){
-  try{
-    const d=await api('/api/admin/proxy-pool?action=check',{method:'PUT',body:JSON.stringify({url})});
-    const rec=(d.proxies||[]).find(x=>x.url===url);
-    if(rec&&rec.health==='reachable')showNotice('Connection healthy: '+rec.latencyMs+' ms','success');
-    else showNotice(rec&&rec.lastError?rec.lastError:T('Connection failed'),'error');
-    loadProxies();
-  }catch(e){showNotice(e.message,'error');}
+function proxy_failure_reason(message){
+  if(/scheme|protocol|协议/i.test(message))return '协议错误';
+  if(/port|端口/i.test(message))return '端口错误';
+  if(/host|主机/i.test(message))return '主机错误';
+  return '导入失败，请检查地址';
 }
-async function proxyCheckAll(){
-  termOpen('proxy check — m365-copilot2api');
-  termLine(T('Checking all proxies…'));
-  try{
-    const d=await api('/api/admin/proxy-pool?action=check',{method:'PUT'});
-    const p=d.proxies||[];
-    let ok=0;
-    for(const x of p){
-      if(x.health==='reachable'){termLine('✓ '+x.url+' — '+x.latencyMs+' ms','ok');ok++;}
-      else termLine('✗ '+x.url+(x.lastError?' — '+x.lastError:''),'err');
-    }
-    termLine('Finished: '+ok+'/'+p.length+' proxies available.',ok===p.length&&p.length?'ok':'warn');
-    showNotice(T('Health check complete'),'success');loadProxies();
-  }catch(e){termLine('Check failed: '+e.message,'err');}
+function add_proxies(preview){
+  const input=$('proxyInput');
+  if(!input.value.trim())return showNotice('请输入代理地址','error');
+  pool_action(async()=>{
+    $('proxy_result').textContent='';
+    const data=await api(PROXY_POOL+(preview?'?action=preview':''),{method:preview?'PUT':'POST',body:JSON.stringify({urls:[input.value]})});
+    const lines=(data.errors??[]).map(error=>`${T('Line')} ${Number(error.line)}: ${currentLocale.startsWith('zh')?proxy_failure_reason(error.message):T('Failed')}`);
+    $('proxy_result').textContent=[`${T(preview?'Ready':'Added')} ${data.added} · ${T('Duplicates')} ${data.duplicates} · ${T('Failures')} ${data.failed}`,...lines].join('\n');
+    if(!preview&&!data.failed&&!lines.length)input.value='';
+  });
 }
-async function proxyTest(){
-  await proxyCheckAll();
+function save_proxy_policy(){
+  if(!pool_dirty)return;
+  const policy={};
+  for(const key of POOL_FLAGS)policy[key]=$('pool_'+key).checked;
+  for(const key of POOL_LIMITS){
+    const value=$('pool_'+key).valueAsNumber;
+    if(!Number.isSafeInteger(value)||value<(key==='interval'?10:1))return showNotice('请输入正整数，检测间隔至少 10 秒','error');
+    policy[key]=value;
+  }
+  pool_action(async()=>{
+    await api(PROXY_POOL+'?action=policy',{method:'PUT',body:JSON.stringify(policy)});
+    pool_policy=policy;
+    reset_proxy_policy();
+    $('pool_settings').close();showNotice(T('Policy saved'),'success');
+  });
+}
+function proxyCheckAll(){
+  pool_action(async()=>{
+    pool_checking=true;pool_render(pool_page);$('proxy_refresh').textContent=T('Checking');
+    try{await api(PROXY_POOL+'?action=check',{method:'PUT'});showNotice(T('Check complete'),'success')}finally{pool_checking=false;$('proxy_refresh').textContent=T('Every 15 seconds')}
+  });
 }
 
 async function loadModelTest(){
